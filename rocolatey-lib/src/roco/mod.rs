@@ -336,26 +336,38 @@ fn decrypt_choco_config_string(encrypted: &str) -> String {
     }
     */
     println_verbose(&format!("decypher '{}'", encrypted));
-    let pwsh_script = "Add-Type -AssemblyName System.Security;$enc=[System.Text.Encoding]::UTF8.GetString([System.IO.Stream]::new([Console]::OpenStandardInput()).ReadAllBytes());([System.Text.UTF8Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect(([System.Convert]::FromBase64String($enc)),([System.Text.UTF8Encoding]::UTF8.GetBytes('Chocolatey')),[System.Security.Cryptography.DataProtectionScope]::LocalMachine)))";
+    // The encrypted value is read from stdin (to avoid shell interpolation) and the
+    // decrypted value is written to stdout as UTF-8 (to survive non-ASCII passwords).
+    // The entropy is passed as its pre-computed UTF-8 bytes rather than as a string literal.
+    let pwsh_script = "$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security;[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;$enc=[Console]::In.ReadToEnd().Trim();[Console]::Out.Write([System.Text.Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect([System.Convert]::FromBase64String($enc),[byte[]](67,104,111,99,111,108,97,116,101,121),[System.Security.Cryptography.DataProtectionScope]::LocalMachine)))";
     let mut chdec = std::process::Command::new("powershell.exe")
         .arg("-NoProfile")
+        .arg("-NonInteractive")
         .arg("-ExecutionPolicy")
         .arg("Bypass")
         .arg("-Command")
         .arg(pwsh_script)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("failed to spawn powershell for decryption");
-    // Write encrypted value via stdin to avoid shell interpolation
+    // Write encrypted value via stdin; dropping the handle closes stdin so ReadToEnd returns
     use std::io::Write;
     if let Some(mut stdin) = chdec.stdin.take() {
         stdin.write_all(encrypted.as_bytes()).ok();
     }
     let output = chdec.wait_with_output().expect("failed to run decypher text");
+    if !output.status.success() {
+        eprintln!(
+            "failed to decrypt credential from chocolatey.config: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        return String::new();
+    }
+    // the script writes no trailing newline; only strip line endings so passwords keep their spaces
     let decrypted = String::from_utf8_lossy(&output.stdout);
-    let res = decrypted.trim(); // remove newlines
-    res.to_string()
+    decrypted.trim_end_matches(['\r', '\n']).to_string()
 }
 
 #[cfg(test)]
