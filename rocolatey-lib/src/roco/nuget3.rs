@@ -127,6 +127,8 @@ pub(crate) async fn find_remote_packages(
     search_terms: &Vec<String>,
     feed: &Feed,
     prerelease: bool,
+    skip: u32,
+    take: u32,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
     let search_query_service: Option<Vec<&NuGetResource>> =
         get_resource(feed, "SearchQueryService");
@@ -140,7 +142,13 @@ pub(crate) async fn find_remote_packages(
         false => "false",
     };
     let query_str_delim = " ".to_owned();
-    let query_str_end = "".to_owned();
+    // NuGet V3 search supports `skip`/`take`; omit them when `take == 0` to
+    // keep the feed's default paging behavior.
+    let query_str_end = if take > 0 {
+        format!("&skip={}&take={}", skip, take)
+    } else {
+        String::new()
+    };
 
     // create pseudo-packages from search terms
     let search_pkgs: Vec<Package> = search_terms

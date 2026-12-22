@@ -95,6 +95,8 @@ pub(crate) async fn find_remote_packages(
     search_terms: &Vec<String>,
     feed: &Feed,
     prerelease: bool,
+    skip: u32,
+    take: u32,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
     // Use OData substring search (substringof) to find packages matching the given ids/terms
     let latest_filter = match prerelease {
@@ -104,8 +106,8 @@ pub(crate) async fn find_remote_packages(
 
     // "https://community.chocolatey.org/api/v2/Search()?`$filter=IsLatestVersion&`$skip=0&`$top=30&searchTerm='git'&targetFramework=''&includePrerelease=false"
     let query_string_base: String = format!(
-        "{}/Search()?$filter={}&$skip=0&$top=30&",
-        feed.url, latest_filter
+        "{}/Search()?$filter={}&$skip={}&$top={}&",
+        feed.url, latest_filter, skip, take
     );
 
     let query_str_delim = " or ".to_owned();

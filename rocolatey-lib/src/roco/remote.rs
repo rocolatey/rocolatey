@@ -181,6 +181,7 @@ async fn find_latest_remote_packages_on_feed(
     search_terms: &Vec<String>,
     feed: &Feed,
     prerelease: bool,
+    pagination: Option<(u32, u32)>,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
     let res = match &feed.feed_type {
         FeedType::LocalFileSystem => Err(format!(
@@ -188,7 +189,9 @@ async fn find_latest_remote_packages_on_feed(
             feed.url
         ))?,
         FeedType::NuGetV2 => {
-            let packages = nuget2::find_remote_packages(search_terms, feed, prerelease).await;
+            let (skip, take) = pagination.unwrap_or((0, 30));
+            let packages =
+                nuget2::find_remote_packages(search_terms, feed, prerelease, skip, take).await;
             match packages.is_ok() {
                 true => Ok(packages.unwrap()),
                 false => Err(format!(
@@ -198,7 +201,9 @@ async fn find_latest_remote_packages_on_feed(
             }
         }
         FeedType::NuGetV3 => {
-            let packages = nuget3::find_remote_packages(search_terms, feed, prerelease).await;
+            let (skip, take) = pagination.unwrap_or((0, 0));
+            let packages =
+                nuget3::find_remote_packages(search_terms, feed, prerelease, skip, take).await;
             match packages.is_ok() {
                 true => Ok(packages.unwrap()),
                 false => Err(format!(
@@ -279,31 +284,70 @@ pub async fn find_latest_remote_packages(
     feeds: &Vec<Feed>,
     prerelease: bool,
 ) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
-    let mut remote_pkgs: HashMap<String, Package> = HashMap::new();
+    find_latest_remote_packages_impl(search_terms, limit_output, feeds, prerelease, None).await
+}
 
-    let num_threads = num_cpus::get();
-    let num_parts = std::cmp::max(2, std::cmp::min(num_threads, num_threads / feeds.len()));
-    let chunk_size = (search_terms.len() + num_parts - 1) / num_parts;
+/// Paginated search: asks each feed for `take` results starting at `skip`.
+///
+/// Unlike [`find_latest_remote_packages`], search terms are not split across
+/// parallel requests, because `skip`/`take` apply to the whole query on a feed.
+pub async fn find_latest_remote_packages_paged(
+    search_terms: &Vec<String>,
+    limit_output: bool,
+    feeds: &Vec<Feed>,
+    prerelease: bool,
+    skip: u32,
+    take: u32,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    find_latest_remote_packages_impl(
+        search_terms,
+        limit_output,
+        feeds,
+        prerelease,
+        Some((skip, take)),
+    )
+    .await
+}
+
+async fn find_latest_remote_packages_impl(
+    search_terms: &Vec<String>,
+    limit_output: bool,
+    feeds: &Vec<Feed>,
+    prerelease: bool,
+    pagination: Option<(u32, u32)>,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    let mut remote_pkgs: HashMap<String, Package> = HashMap::new();
 
     let inner = async move {
         let mut tasks = vec![];
         let feeds = feeds.clone();
 
+        let chunks: Vec<Vec<String>> = if pagination.is_some() {
+            vec![search_terms.clone()]
+        } else {
+            let num_threads = num_cpus::get();
+            let num_parts = std::cmp::max(2, std::cmp::min(num_threads, num_threads / feeds.len()));
+            let chunk_size = (search_terms.len() + num_parts - 1) / num_parts;
+            search_terms
+                .chunks(chunk_size)
+                .map(|chunk| chunk.to_vec())
+                .collect()
+        };
+
         for f in feeds {
-            for chunk in search_terms.chunks(chunk_size) {
-                let terms: Vec<String> = chunk.to_vec();
+            for chunk in &chunks {
+                let terms = chunk.clone();
                 let feed = f.clone();
                 tasks.push(tokio::spawn(async move {
-                    let terms = terms;
-                    let feed = feed;
-                    let pkgs: Vec<Package> = find_latest_remote_packages_on_feed(&terms, &feed, prerelease)
-                        .await
-                        .unwrap_or_else(|e| {
-                            if !limit_output {
-                                anstream::eprintln!("failed to fetch packages: {}", e)
-                            }
-                            vec![]
-                        });
+                    let pkgs: Vec<Package> =
+                        find_latest_remote_packages_on_feed(&terms, &feed, prerelease, pagination)
+                            .await
+                            .unwrap_or_else(|e| {
+                                if !limit_output {
+                                    anstream::eprintln!("failed to fetch packages: {}", e)
+                                }
+                                vec![]
+                            });
                     pkgs
                 }));
             }
