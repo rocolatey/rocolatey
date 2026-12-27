@@ -45,7 +45,8 @@ fn main() {
     // Serialize to Rust string literals (JSON escapes) so arbitrary content
     // (including occurrences of '"#') won't prematurely end raw string literals.
     let json_literal = serde_json::to_string(&json_content).expect("Failed to escape JSON content");
-    let license_literal = serde_json::to_string(&license_content).expect("Failed to escape LICENSE content");
+    let license_literal =
+        serde_json::to_string(&license_content).expect("Failed to escape LICENSE content");
 
     fs::write(
         &dest_path,

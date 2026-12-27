@@ -1,6 +1,6 @@
+use owo_colors::OwoColorize;
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicU8, Ordering};
-use owo_colors::OwoColorize;
 
 /// Controls whether ANSI color codes are emitted.
 #[repr(u8)]
@@ -163,7 +163,10 @@ mod tests {
         assert_eq!(warning("Hello", ColorMode::Never), "Hello");
         assert_eq!(error("Hello", ColorMode::Never), "Hello");
         assert_eq!(version_stable("1.2.3", ColorMode::Never), "1.2.3");
-        assert_eq!(version_prerelease("1.2.3-beta", ColorMode::Never), "1.2.3-beta");
+        assert_eq!(
+            version_prerelease("1.2.3-beta", ColorMode::Never),
+            "1.2.3-beta"
+        );
     }
 
     #[test]

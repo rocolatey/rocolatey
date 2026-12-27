@@ -24,8 +24,8 @@ fn color_mode_from_matches(matches: &clap::ArgMatches) -> ColorMode {
     if let Some(val) = matches.get_one::<String>("color") {
         match val.to_ascii_lowercase().as_str() {
             "always" => return ColorMode::Always,
-            "never"  => return ColorMode::Never,
-            _        => return ColorMode::Auto,
+            "never" => return ColorMode::Never,
+            _ => return ColorMode::Auto,
         }
     }
     if std::env::var_os("NO_COLOR").is_some() {
@@ -50,8 +50,8 @@ async fn main() {
     // the user has explicitly requested `--color always`.
     match color_mode {
         ColorMode::Always => anstream::ColorChoice::Always.write_global(),
-        ColorMode::Never  => anstream::ColorChoice::Never.write_global(),
-        ColorMode::Auto   => {} // leave anstream on its auto-detection default
+        ColorMode::Never => anstream::ColorChoice::Never.write_global(),
+        ColorMode::Auto => {} // leave anstream on its auto-detection default
     }
 
     match matches.subcommand() {

@@ -1,6 +1,5 @@
 use std::fs;
-use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -286,7 +285,10 @@ fn prepare_tls_test_roots() -> (PathBuf, PathBuf, PathBuf, PathBuf, PathBuf) {
 }
 
 #[cfg(windows)]
-fn tls_test_env<'a>(client_config_root: &'a str, server_trust: &'a str) -> [(&'static str, &'a str); 2] {
+fn tls_test_env<'a>(
+    client_config_root: &'a str,
+    server_trust: &'a str,
+) -> [(&'static str, &'a str); 2] {
     [
         ("APPDATA", client_config_root),
         ("ROCO_SERVER_TRUST_DIR", server_trust),
@@ -294,7 +296,10 @@ fn tls_test_env<'a>(client_config_root: &'a str, server_trust: &'a str) -> [(&'s
 }
 
 #[cfg(not(windows))]
-fn tls_test_env<'a>(client_config_root: &'a str, server_trust: &'a str) -> [(&'static str, &'a str); 2] {
+fn tls_test_env<'a>(
+    client_config_root: &'a str,
+    server_trust: &'a str,
+) -> [(&'static str, &'a str); 2] {
     [
         ("XDG_CONFIG_HOME", client_config_root),
         ("ROCO_SERVER_TRUST_DIR", server_trust),
@@ -337,22 +342,17 @@ fn assert_local_and_server_match(chocolatey_home: &Path, args: &[&str], expect_a
 
     // Enroll client automatically
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(
-        port,
-        chocolatey_home,
-        &shared_env,
-    );
+    let mut server = start_server_with_env(port, chocolatey_home, &shared_env);
 
     // Wait for TLS server to be ready
-    let ready_output = wait_for_remote_tls_success(
-        chocolatey_home,
-        port,
-        &shared_env,
-    );
+    let ready_output = wait_for_remote_tls_success(chocolatey_home, port, &shared_env);
     assert!(
         ready_output.status.success(),
         "server did not become ready with TLS; stderr: {}",
@@ -363,12 +363,7 @@ fn assert_local_and_server_match(chocolatey_home: &Path, args: &[&str], expect_a
     let local = run_roco(args, chocolatey_home, None);
 
     // Run remote command (against TLS server with enrolled client)
-    let remote = run_roco_with_env(
-        args,
-        chocolatey_home,
-        Some(port),
-        &shared_env,
-    );
+    let remote = run_roco_with_env(args, chocolatey_home, Some(port), &shared_env);
 
     let local_stdout = stdout(&local);
     let remote_stdout = stdout(&remote);
@@ -382,11 +377,9 @@ fn assert_local_and_server_match(chocolatey_home: &Path, args: &[&str], expect_a
         remote_stderr
     );
     assert_eq!(
-        local_stdout,
-        remote_stdout,
+        local_stdout, remote_stdout,
         "local and server output diverged\nlocal stderr: {:?}\nremote stderr: {:?}",
-        local_stderr,
-        remote_stderr
+        local_stderr, remote_stderr
     );
     assert_eq!(has_ansi_escape(&local_stdout), expect_ansi);
     assert_eq!(has_ansi_escape(&remote_stdout), expect_ansi);
@@ -446,7 +439,7 @@ fn search_server_backed_output_matches_local_renderer() {
 #[test]
 fn server_json_and_limitoutput_remain_ansi_free() {
     let chocolatey_home = prepare_fake_chocolatey_home();
-    
+
     // Set up TLS for server (required by secure-only transport model)
     let (_workspace, client_home, server_root, _fake_home, _) = prepare_tls_test_roots();
     let client_config_root = client_home.to_string_lossy().to_string();
@@ -460,7 +453,10 @@ fn server_json_and_limitoutput_remain_ansi_free() {
         None,
         &shared_env,
     );
-    assert!(gen_cert_output.status.success(), "certificate generation failed");
+    assert!(
+        gen_cert_output.status.success(),
+        "certificate generation failed"
+    );
 
     // Set up client trust for server certificate
     let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
@@ -478,23 +474,21 @@ fn server_json_and_limitoutput_remain_ansi_free() {
 
     // Enroll client automatically
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(
-        port,
-        &chocolatey_home,
-        &shared_env,
-    );
+    let mut server = start_server_with_env(port, &chocolatey_home, &shared_env);
 
     // Wait for TLS server to be ready
-    let ready_output = wait_for_remote_tls_success(
-        &chocolatey_home,
-        port,
-        &shared_env,
+    let ready_output = wait_for_remote_tls_success(&chocolatey_home, port, &shared_env);
+    assert!(
+        ready_output.status.success(),
+        "server did not become ready with TLS"
     );
-    assert!(ready_output.status.success(), "server did not become ready with TLS");
 
     let json_output = run_roco_with_env(
         &["--color", "always", "list", "--json"],
@@ -512,10 +506,24 @@ fn server_json_and_limitoutput_remain_ansi_free() {
     let json_stdout = stdout(&json_output);
     let limit_stdout = stdout(&limit_output);
 
-    assert!(json_output.status.success(), "json command failed: {:?}", json_output);
-    assert!(limit_output.status.success(), "limitoutput command failed: {:?}", limit_output);
-    assert!(!has_ansi_escape(&json_stdout), "json output must stay plain text");
-    assert!(!has_ansi_escape(&limit_stdout), "limitoutput must stay plain text");
+    assert!(
+        json_output.status.success(),
+        "json command failed: {:?}",
+        json_output
+    );
+    assert!(
+        limit_output.status.success(),
+        "limitoutput command failed: {:?}",
+        limit_output
+    );
+    assert!(
+        !has_ansi_escape(&json_stdout),
+        "json output must stay plain text"
+    );
+    assert!(
+        !has_ansi_escape(&limit_stdout),
+        "limitoutput must stay plain text"
+    );
     assert!(json_stdout.contains("\"schema_version\":1"));
 
     let _ = server.kill();
@@ -530,12 +538,8 @@ fn live_tls_source_request_denies_then_succeeds_after_enrollment() {
     let server_trust = server_root.to_string_lossy().to_string();
     let shared_env = tls_test_env(&client_config_root, &server_trust);
 
-    let gen_cert_output = run_roco_with_env(
-        &["server", "--gen-cert"],
-        &fake_home,
-        None,
-        &shared_env,
-    );
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -544,12 +548,9 @@ fn live_tls_source_request_denies_then_succeeds_after_enrollment() {
     );
 
     let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home
-            .join("rocolatey/client/client.crt.pem"),
-        client_home
-            .join("rocolatey/client/client.key.pem"),
-        client_home
-            .join("rocolatey/client/known_server_keys"),
+        client_home.join("rocolatey/client/client.crt.pem"),
+        client_home.join("rocolatey/client/client.key.pem"),
+        client_home.join("rocolatey/client/known_server_keys"),
     );
     let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
         server_root.join("server.crt.pem"),
@@ -560,31 +561,27 @@ fn live_tls_source_request_denies_then_succeeds_after_enrollment() {
     fs::write(&client_cfg.known_server_keys_path, server_cert).expect("write pinned server cert");
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(
-        port,
-        &fake_home,
-        &shared_env,
-    );
+    let mut server = start_server_with_env(port, &fake_home, &shared_env);
 
-    let deny_output = wait_for_remote_tls_deny(
-        &fake_home,
-        port,
-        &shared_env,
-    );
+    let deny_output = wait_for_remote_tls_deny(&fake_home, port, &shared_env);
     let deny_stderr = stderr(&deny_output);
-    assert!(deny_stderr.contains("NotEnrolledClient") || deny_stderr.contains("empty enrollment mode"));
+    assert!(
+        deny_stderr.contains("NotEnrolledClient") || deny_stderr.contains("empty enrollment mode")
+    );
 
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
-    let success_output = wait_for_remote_tls_success(
-        &fake_home,
-        port,
-        &shared_env,
-    );
+    let success_output = wait_for_remote_tls_success(&fake_home, port, &shared_env);
     let success_stdout = stdout(&success_output);
-    assert!(success_output.status.success(), "source request should succeed after enrollment");
+    assert!(
+        success_output.status.success(),
+        "source request should succeed after enrollment"
+    );
     assert!(success_stdout.contains("schema_version") || success_stdout.contains("local-dev"));
 
     let _ = server.kill();

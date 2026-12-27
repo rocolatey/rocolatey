@@ -1,6 +1,6 @@
+use crate::roco::get_chocolatey_dir;
 use std::fs;
 use std::path::PathBuf;
-use crate::roco::get_chocolatey_dir;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct PinnedPackage {
@@ -51,7 +51,8 @@ pub fn list_pins() -> Vec<PinnedPackage> {
 }
 
 pub fn add_pin(id: &str, version: Option<&str>) -> Result<(), String> {
-    let choco_dir = get_chocolatey_dir().map_err(|e| format!("ChocolateyInstall not set: {}", e))?;
+    let choco_dir =
+        get_chocolatey_dir().map_err(|e| format!("ChocolateyInstall not set: {}", e))?;
     let mut pin_dir = PathBuf::from(choco_dir);
     pin_dir.push(".chocolatey");
     pin_dir.push(match version {
@@ -71,7 +72,8 @@ pub fn add_pin(id: &str, version: Option<&str>) -> Result<(), String> {
 }
 
 pub fn remove_pin(id: &str, version: Option<&str>) -> Result<(), String> {
-    let choco_dir = get_chocolatey_dir().map_err(|e| format!("ChocolateyInstall not set: {}", e))?;
+    let choco_dir =
+        get_chocolatey_dir().map_err(|e| format!("ChocolateyInstall not set: {}", e))?;
     let mut pin_dir = PathBuf::from(choco_dir);
     pin_dir.push(".chocolatey");
     pin_dir.push(match version {
@@ -81,12 +83,20 @@ pub fn remove_pin(id: &str, version: Option<&str>) -> Result<(), String> {
 
     let pin_file = pin_dir.join(".pin");
     if !pin_file.exists() {
-        return Err(format!("pin not found for {} {}", id, version.unwrap_or("(all versions)")));
+        return Err(format!(
+            "pin not found for {} {}",
+            id,
+            version.unwrap_or("(all versions)")
+        ));
     }
 
     fs::remove_file(&pin_file).map_err(|e| format!("failed to remove pin file: {}", e))?;
 
-    if pin_dir.read_dir().map(|mut i| i.next().is_none()).unwrap_or(false) {
+    if pin_dir
+        .read_dir()
+        .map(|mut i| i.next().is_none())
+        .unwrap_or(false)
+    {
         let _ = fs::remove_dir(&pin_dir);
     }
 

@@ -64,8 +64,8 @@ fn get_dependency_tree_pkg_text(
         res.push_str(&format!("{} ({})\r\n", pkg.id, pkg.version));
     }
 
-    if pkg.dependencies.is_some() {
-        for (_i, p) in pkg.dependencies.as_ref().unwrap().iter().enumerate() {
+    if let Some(deps) = pkg.dependencies.as_ref() {
+        for p in deps {
             let v = if p.version.is_empty() {
                 String::new()
             } else {
@@ -74,18 +74,16 @@ fn get_dependency_tree_pkg_text(
 
             res.push_str(&format!("{}-{} {}\r\n", " |".repeat(level), p.id, v));
 
-            let package = packages.get(&p.id.to_lowercase());
-            if package.is_some() {
-                res.push_str(&get_dependency_tree_pkg_text(
-                    level + 1,
-                    package.unwrap(),
-                    packages,
-                ));
-            } else {
-                res.push_str(&format!(
-                    "ERROR: failed to locate {} among local packages\r\n",
-                    p.id
-                ));
+            match packages.get(&p.id.to_lowercase()) {
+                Some(package) => {
+                    res.push_str(&get_dependency_tree_pkg_text(level + 1, package, packages));
+                }
+                None => {
+                    res.push_str(&format!(
+                        "ERROR: failed to locate {} among local packages\r\n",
+                        p.id
+                    ));
+                }
             }
         }
     }
@@ -137,16 +135,14 @@ pub fn get_dependency_tree_text(filter: &str) -> String {
     let filter = filter.to_lowercase();
 
     let mut packages_lookup = HashMap::new();
-    for (_i, p) in packages.iter().enumerate() {
+    for p in packages.iter() {
         let lowercase_id = p.id.to_lowercase();
         packages_lookup.insert(lowercase_id, p);
     }
 
-    for (_i, p) in packages.iter().enumerate() {
-        if filter != "all" {
-            if !p.id.contains(&filter) {
-                continue;
-            }
+    for p in packages.iter() {
+        if filter != "all" && !p.id.contains(&filter) {
+            continue;
         }
         res.push_str(&get_dependency_tree_pkg_text(1, p, &packages_lookup));
     }
@@ -186,10 +182,7 @@ pub fn get_local_packages_text(filter: &str, limitoutput: bool) -> String {
 
 pub fn get_local_packages_json(filter: &str) -> String {
     let (packages, _num_packages) = get_local_packages(filter).unwrap();
-    match serde_json::to_string(&packages) {
-        Ok(s) => s,
-        Err(_) => String::new(),
-    }
+    serde_json::to_string(&packages).unwrap_or_default()
 }
 
 pub fn get_local_bad_packages_text(limitoutput: bool) -> String {
@@ -271,10 +264,8 @@ pub fn filter_packages(filter: &str, packages: Vec<Package>) -> Vec<Package> {
     let filter = filter.to_lowercase();
 
     for p in packages.iter() {
-        if filter != "all" {
-            if !p.id.contains(&filter) {
-                continue;
-            }
+        if filter != "all" && !p.id.contains(&filter) {
+            continue;
         }
         res.push(p.clone());
     }
@@ -322,8 +313,8 @@ fn get_package_from_nuspec_text(nuspec_content: &[u8]) -> Package {
                 b"version" => tag = NuspecTag::Version,
                 _ => tag = NuspecTag::Null,
             },
-            Ok(Event::Empty(ref e)) => match e.name().as_ref() {
-                b"dependency" => {
+            Ok(Event::Empty(ref e)) => {
+                if e.name().as_ref() == b"dependency" {
                     tag = NuspecTag::Dependency;
                     let attrib_map = xml_attribs_to_map(&mut e.attributes());
                     let id = attrib_map.get("id").unwrap();
@@ -336,8 +327,7 @@ fn get_package_from_nuspec_text(nuspec_content: &[u8]) -> Package {
                         dependencies: None,
                     });
                 }
-                _ => (),
-            },
+            }
             Ok(Event::Text(e)) => match tag {
                 // Always ensure package IDs are lowercase
                 NuspecTag::Id => pkg_name = String::from_utf8(e.to_vec()).unwrap(),
@@ -353,7 +343,9 @@ fn get_package_from_nuspec_text(nuspec_content: &[u8]) -> Package {
     // Check if the package is pinned (version-specific or all-versions)
     let choco_dir = get_chocolatey_dir().unwrap();
     let choco_base = PathBuf::from(choco_dir).join(".chocolatey");
-    let versioned_pin = choco_base.join(format!("{}.{}", pkg_name, pkg_version)).join(".pin");
+    let versioned_pin = choco_base
+        .join(format!("{}.{}", pkg_name, pkg_version))
+        .join(".pin");
     let any_version_pin = choco_base.join(&pkg_name).join(".pin");
     let is_pinned = versioned_pin.exists() || any_version_pin.exists();
 
@@ -428,7 +420,7 @@ fn get_package_from_nupkg_filename(filename: &str) -> Option<Package> {
 }
 
 pub fn get_nupkgs_from_path(
-    pkgs: &Vec<Package>,
+    pkgs: &[Package],
     feed: &Feed,
     prerelease: bool,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
@@ -439,22 +431,19 @@ pub fn get_nupkgs_from_path(
 
     let mut packages: Vec<Package> = Vec::new();
     for entry in glob::glob(&feed_dir.to_string_lossy())? {
-        match get_package_from_nupkg(entry?.file_name().unwrap().to_str().unwrap()) {
-            Some(p) => {
-                // only need to check if a version has a prerelease part,
-                // no need to validate / parse the whole thing at this point!
-                let version_is_prerelease = prerelease_regex.is_match(&p.version);
-                if !prerelease && version_is_prerelease {
-                    continue;
-                }
-                if pkgs
-                    .iter()
-                    .any(|s| s.id.to_lowercase() == p.id.to_lowercase())
-                {
-                    packages.push(p);
-                }
+        if let Some(p) = get_package_from_nupkg(entry?.file_name().unwrap().to_str().unwrap()) {
+            // only need to check if a version has a prerelease part,
+            // no need to validate / parse the whole thing at this point!
+            let version_is_prerelease = prerelease_regex.is_match(&p.version);
+            if !prerelease && version_is_prerelease {
+                continue;
             }
-            None => {}
+            if pkgs
+                .iter()
+                .any(|s| s.id.to_lowercase() == p.id.to_lowercase())
+            {
+                packages.push(p);
+            }
         }
     }
 
@@ -471,7 +460,7 @@ mod tests {
         let pkg = get_package_from_nupkg("googlechrome.80.0.3987.149.nupkg").unwrap();
         assert_eq!(pkg.id, "googlechrome");
         assert_eq!(pkg.version, "80.0.3987.149");
-        assert_eq!(pkg.pinned, false);
+        assert!(!pkg.pinned);
     }
 
     #[test]
@@ -485,8 +474,8 @@ mod tests {
         choco_lib_path.push("lib");
 
         let mut pkg_path = None;
-        for entry in std::fs::read_dir(&choco_lib_path)
-            .expect("failed to read Chocolatey lib directory")
+        for entry in
+            std::fs::read_dir(&choco_lib_path).expect("failed to read Chocolatey lib directory")
         {
             let dir_path = entry
                 .expect("failed to read package directory entry")
@@ -495,10 +484,12 @@ mod tests {
                 continue;
             }
 
-            for file_entry in std::fs::read_dir(&dir_path)
-                .expect("failed to read package directory")
+            for file_entry in
+                std::fs::read_dir(&dir_path).expect("failed to read package directory")
             {
-                let file_path = file_entry.expect("failed to read package file entry").path();
+                let file_path = file_entry
+                    .expect("failed to read package file entry")
+                    .path();
                 let is_chocolatey_nuspec = file_path
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -529,7 +520,7 @@ mod tests {
 
         let tests_feed = Feed {
             name: "fake_repo".to_string(),
-            url: String::from(test_repo_str.clone()),
+            url: test_repo_str.clone(),
             admin_only: false,
             bypass_proxy: false,
             credential: None,

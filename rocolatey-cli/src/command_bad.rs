@@ -22,8 +22,7 @@ pub async fn bad(matches: &clap::ArgMatches) {
 
 async fn bad_remote(limitoutput: bool, json: bool) {
     // Always fetch structured JSON from server; use the shared local renderer for output.
-    let res =
-        rocolatey_lib::roco::roco_server::run_on_server_simple_get("/bad/json", "{}").await;
+    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_get("/bad/json", "{}").await;
 
     match res {
         Some(s) => {
@@ -36,7 +35,8 @@ async fn bad_remote(limitoutput: bool, json: bool) {
             }
             match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
                 Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/bad/json") {
+                    if let Err(err) = validate_schema_version(response.schema_version, "/bad/json")
+                    {
                         anstream::eprintln!("{}", err);
                         return;
                     }
@@ -48,7 +48,9 @@ async fn bad_remote(limitoutput: bool, json: bool) {
                     };
                     anstream::print!("{}", render_bad_output(&packages, limitoutput, mode));
                 }
-                Err(e) => anstream::eprintln!("Error parsing bad-packages response from server: {}", e),
+                Err(e) => {
+                    anstream::eprintln!("Error parsing bad-packages response from server: {}", e)
+                }
             }
         }
         None => anstream::eprintln!("Error fetching bad packages from server"),

@@ -1,7 +1,7 @@
 use rocolatey_lib::bootstrap;
 use rocolatey_lib::server::{ClientTlsConfig, ServerTlsConfig, ServerTlsDiagnostics};
-use std::path::Path;
 use std::fs;
+use std::path::Path;
 
 pub async fn server(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -25,7 +25,9 @@ pub async fn server(matches: &clap::ArgMatches) {
         return;
     }
 
-    anstream::eprintln!("roco server: use --setup-tls-help, --gen-cert, or --bootstrap-local-trust");
+    anstream::eprintln!(
+        "roco server: use --setup-tls-help, --gen-cert, or --bootstrap-local-trust"
+    );
     std::process::exit(1);
 }
 
@@ -37,9 +39,17 @@ fn setup_tls_help() {
     anstream::println!("  1. Run on client host: roco server --gen-cert");
     anstream::println!("  2. Run on server host: roco server --gen-cert");
     anstream::println!("  2a. Single-host bootstrap (installer account scope): roco server --bootstrap-local-trust");
-    anstream::println!("  3. Copy the server's certificate PEM to the client's known_server_keys file:");
-    anstream::println!("     scp server:{} {}", server_cfg.cert_path.display(), client_cfg.known_server_keys_path.display());
-    anstream::println!("  4. Add one enrolled client fingerprint per line in server authorized_keys:");
+    anstream::println!(
+        "  3. Copy the server's certificate PEM to the client's known_server_keys file:"
+    );
+    anstream::println!(
+        "     scp server:{} {}",
+        server_cfg.cert_path.display(),
+        client_cfg.known_server_keys_path.display()
+    );
+    anstream::println!(
+        "  4. Add one enrolled client fingerprint per line in server authorized_keys:"
+    );
     anstream::println!("     (see fingerprint printed by 'roco server --gen-cert')");
     anstream::println!("     Path: {}", server_cfg.authorized_keys_path.display());
     anstream::println!("  5. Start rocolatey-server and verify enrollment mode clears\n");
@@ -72,7 +82,9 @@ fn setup_tls_help() {
             }
             if server_diags.in_empty_enrollment_mode {
                 actionable_problem = true;
-                anstream::println!("\n[WARN] Server is in EMPTY ENROLLMENT MODE (no authorized clients).");
+                anstream::println!(
+                    "\n[WARN] Server is in EMPTY ENROLLMENT MODE (no authorized clients)."
+                );
                 anstream::println!("Enroll at least one client fingerprint into authorized_keys.");
             } else if server_diags.materials_ready {
                 anstream::println!("\n[OK] Server materials OK\n");
@@ -87,8 +99,12 @@ fn setup_tls_help() {
 
     anstream::println!("\nEnrollment steps:");
     anstream::println!("  1. Generate certs on each client host: roco server --gen-cert");
-    anstream::println!("  2. Read each client cert fingerprint and append to server authorized_keys");
-    anstream::println!("  3. Keep one fingerprint token per line (base64url, comments with # allowed)");
+    anstream::println!(
+        "  2. Read each client cert fingerprint and append to server authorized_keys"
+    );
+    anstream::println!(
+        "  3. Keep one fingerprint token per line (base64url, comments with # allowed)"
+    );
     anstream::println!("  4. Restart rocolatey-server if needed\n");
 
     if actionable_problem {
@@ -109,8 +125,22 @@ fn print_server_diagnostics(diags: &ServerTlsDiagnostics) {
     anstream::println!("Private key: {}", diags.key_path.display());
     anstream::println!("  Exists: {}", if diags.key_exists { "yes" } else { "no" });
     anstream::println!("Authorized keys: {}", diags.authorized_keys_path.display());
-    anstream::println!("  Exists: {}", if diags.authorized_keys_exist { "yes" } else { "no" });
-    anstream::println!("  Valid: {}", if diags.authorized_keys_valid { "yes" } else { "no" });
+    anstream::println!(
+        "  Exists: {}",
+        if diags.authorized_keys_exist {
+            "yes"
+        } else {
+            "no"
+        }
+    );
+    anstream::println!(
+        "  Valid: {}",
+        if diags.authorized_keys_valid {
+            "yes"
+        } else {
+            "no"
+        }
+    );
     anstream::println!("  Entry count: {}", diags.authorized_keys_entry_count);
 }
 
@@ -154,14 +184,18 @@ fn gen_cert(force: bool) {
                             e
                         );
                     } else {
-                        anstream::println!("[OK] Local client pinned server cert updated automatically");
+                        anstream::println!(
+                            "[OK] Local client pinned server cert updated automatically"
+                        );
                     }
                 }
 
                 anstream::println!("[WARN] Forced server key rotation executed.");
                 anstream::println!("Remediation for remote clients:");
                 anstream::println!("  1. Distribute updated server fingerprint to remote clients");
-                anstream::println!("  2. Remote clients must re-pin the server cert in known_server_keys");
+                anstream::println!(
+                    "  2. Remote clients must re-pin the server cert in known_server_keys"
+                );
                 anstream::println!("  3. Keep backups until all clients can re-authenticate");
                 if let Some(path) = cert_backup {
                     anstream::println!("  Backup certificate: {}", path.display());
@@ -192,17 +226,27 @@ fn print_cert_fingerprint(label: &str, cert_path: &std::path::Path) {
                     anstream::println!("{} certificate fingerprint (full): {}", label, f);
                 }
                 (Err(e), _) | (_, Err(e)) => {
-                    anstream::eprintln!("[WARN] Could not compute {} certificate fingerprint: {}", label, e);
+                    anstream::eprintln!(
+                        "[WARN] Could not compute {} certificate fingerprint: {}",
+                        label,
+                        e
+                    );
                 }
             }
         }
         Err(e) => {
-            anstream::eprintln!("[WARN] Could not read {} certificate for fingerprint output: {}", label, e);
+            anstream::eprintln!(
+                "[WARN] Could not read {} certificate for fingerprint output: {}",
+                label,
+                e
+            );
         }
     }
 }
 
-fn gen_server_certs(force: bool) -> Result<(Option<std::path::PathBuf>, Option<std::path::PathBuf>), Box<dyn std::error::Error>> {
+fn gen_server_certs(
+    force: bool,
+) -> Result<(Option<std::path::PathBuf>, Option<std::path::PathBuf>), Box<dyn std::error::Error>> {
     let config = ServerTlsConfig::default();
     if config.cert_exists() && config.key_exists() && !force {
         return Ok((None, None));

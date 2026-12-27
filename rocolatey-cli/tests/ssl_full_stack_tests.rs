@@ -235,11 +235,16 @@ fn read_server_certificate_pem(server_cert_path: &Path) -> Vec<u8> {
     fs::read(server_cert_path).expect("read server cert")
 }
 
-fn make_server_cert_with_window(not_before: time::OffsetDateTime, not_after: time::OffsetDateTime) -> Vec<u8> {
+fn make_server_cert_with_window(
+    not_before: time::OffsetDateTime,
+    not_after: time::OffsetDateTime,
+) -> Vec<u8> {
     use rcgen::{Certificate, CertificateParams, DistinguishedName, DnType};
     let mut params = CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()]);
     params.distinguished_name = DistinguishedName::new();
-    params.distinguished_name.push(DnType::CommonName, "rocolatey-server");
+    params
+        .distinguished_name
+        .push(DnType::CommonName, "rocolatey-server");
     params.not_before = not_before;
     params.not_after = not_after;
 
@@ -326,7 +331,8 @@ fn ssl_full_stack_valid_pinned_server_certificate_succeeds() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -349,8 +355,11 @@ fn ssl_full_stack_valid_pinned_server_certificate_succeeds() {
     fs::write(&client_cfg.known_server_keys_path, server_cert).expect("write pinned server cert");
 
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
     let port = reserve_free_port();
     let mut server = start_server_with_env(port, &fake_home, &shared_env);
@@ -387,7 +396,8 @@ fn ssl_full_stack_missing_pinned_server_certificate_fails_with_guidance() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -407,8 +417,11 @@ fn ssl_full_stack_missing_pinned_server_certificate_fails_with_guidance() {
     );
 
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
     let port = reserve_free_port();
     let mut server = start_server_with_env(port, &fake_home, &shared_env);
@@ -451,7 +464,8 @@ fn ssl_full_stack_unpinned_server_certificate_is_rejected() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -471,8 +485,11 @@ fn ssl_full_stack_unpinned_server_certificate_is_rejected() {
     );
 
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(&server_cfg.authorized_keys_path, format!("{}\n", client_fingerprint))
-        .expect("write enrolled client fingerprint");
+    fs::write(
+        &server_cfg.authorized_keys_path,
+        format!("{}\n", client_fingerprint),
+    )
+    .expect("write enrolled client fingerprint");
 
     // Pin a different self-signed certificate than the one the server actually presents.
     let wrong_pinned_cert = make_server_cert_with_window(
@@ -525,7 +542,8 @@ fn ssl_full_stack_protected_route_never_targets_http_plaintext() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -549,20 +567,24 @@ fn ssl_full_stack_protected_route_never_targets_http_plaintext() {
     fs::write(&client_cfg.known_server_keys_path, server_cert).expect("write pinned server cert");
 
     let (probe_port, captured, handle) = start_plaintext_probe_server();
-    let output = run_roco_with_env(&["source", "--json"], &fake_home, Some(probe_port), &shared_env);
+    let output = run_roco_with_env(
+        &["source", "--json"],
+        &fake_home,
+        Some(probe_port),
+        &shared_env,
+    );
     let output_stdout = stdout(&output);
     let output_stderr = stderr(&output);
 
     handle.join().expect("join plaintext probe server");
 
     let captured_bytes = captured.lock().expect("lock probe capture").clone();
-    let connection_attempted = !captured_bytes.is_empty()
-        || output_stderr.contains(&format!("127.0.0.1:{}", probe_port));
+    let connection_attempted =
+        !captured_bytes.is_empty() || output_stderr.contains(&format!("127.0.0.1:{}", probe_port));
     assert!(
         connection_attempted,
         "expected a connection attempt to plaintext probe; stdout={:?} stderr={:?}",
-        output_stdout,
-        output_stderr
+        output_stdout, output_stderr
     );
 
     assert!(
@@ -634,10 +656,22 @@ fn ssl_local_bootstrap_first_run_completes_and_allows_server_access() {
         server_root.join("authorized_keys"),
     );
 
-    assert!(client_cfg.cert_path.exists(), "client cert must exist after bootstrap");
-    assert!(client_cfg.key_path.exists(), "client key must exist after bootstrap");
-    assert!(client_cfg.known_server_keys_path.exists(), "pinned server cert must exist after bootstrap");
-    assert!(server_cfg.authorized_keys_path.exists(), "authorized_keys must exist after bootstrap");
+    assert!(
+        client_cfg.cert_path.exists(),
+        "client cert must exist after bootstrap"
+    );
+    assert!(
+        client_cfg.key_path.exists(),
+        "client key must exist after bootstrap"
+    );
+    assert!(
+        client_cfg.known_server_keys_path.exists(),
+        "pinned server cert must exist after bootstrap"
+    );
+    assert!(
+        server_cfg.authorized_keys_path.exists(),
+        "authorized_keys must exist after bootstrap"
+    );
 
     let client_cert = fs::read(&client_cfg.cert_path).expect("read client cert");
     let client_fingerprint =
@@ -686,7 +720,8 @@ fn ssl_empty_enrollment_emergency_override_is_fingerprint_scoped_and_one_shot() 
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
     assert!(
         gen_cert_output.status.success(),
         "certificate generation failed: stdout={:?} stderr={:?}",
@@ -791,7 +826,10 @@ fn ssl_local_bootstrap_is_idempotent() {
         None,
         &shared_env,
     );
-    assert!(second.status.success(), "second bootstrap must also succeed");
+    assert!(
+        second.status.success(),
+        "second bootstrap must also succeed"
+    );
 
     let second_out = stdout(&second);
     assert!(
@@ -840,7 +878,10 @@ fn ssl_local_bootstrap_preserves_existing_authorized_keys_entries() {
 
     let gen_cert_output =
         run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(gen_cert_output.status.success(), "cert generation must succeed");
+    assert!(
+        gen_cert_output.status.success(),
+        "cert generation must succeed"
+    );
 
     let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
         server_root.join("server.crt.pem"),
@@ -888,8 +929,12 @@ fn ssl_server_startup_fails_closed_on_expired_certificate() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(gen_cert_output.status.success(), "cert generation must succeed");
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    assert!(
+        gen_cert_output.status.success(),
+        "cert generation must succeed"
+    );
 
     let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
         server_root.join("server.crt.pem"),
@@ -907,8 +952,14 @@ fn ssl_server_startup_fails_closed_on_expired_certificate() {
     let mut server = start_server_with_env(port, &fake_home, &shared_env);
     let status = wait_for_server_exit(&mut server, Duration::from_secs(30));
 
-    assert!(status.is_some(), "server should exit fail-closed on expired cert");
-    assert!(!status.unwrap().success(), "expired cert must cause non-zero exit");
+    assert!(
+        status.is_some(),
+        "server should exit fail-closed on expired cert"
+    );
+    assert!(
+        !status.unwrap().success(),
+        "expired cert must cause non-zero exit"
+    );
 }
 
 #[test]
@@ -923,8 +974,12 @@ fn ssl_server_startup_fails_closed_on_clock_skew_certificate() {
         ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
     ];
 
-    let gen_cert_output = run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(gen_cert_output.status.success(), "cert generation must succeed");
+    let gen_cert_output =
+        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
+    assert!(
+        gen_cert_output.status.success(),
+        "cert generation must succeed"
+    );
 
     let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
         server_root.join("server.crt.pem"),
@@ -933,18 +988,22 @@ fn ssl_server_startup_fails_closed_on_clock_skew_certificate() {
     );
 
     let future_start = time::OffsetDateTime::now_utc() + time::Duration::hours(2);
-    let skewed_cert = make_server_cert_with_window(
-        future_start,
-        future_start + time::Duration::days(365),
-    );
+    let skewed_cert =
+        make_server_cert_with_window(future_start, future_start + time::Duration::days(365));
     fs::write(&server_cfg.cert_path, skewed_cert).expect("write skewed cert");
 
     let port = reserve_free_port();
     let mut server = start_server_with_env(port, &fake_home, &shared_env);
     let status = wait_for_server_exit(&mut server, Duration::from_secs(30));
 
-    assert!(status.is_some(), "server should exit fail-closed on time-skew cert");
-    assert!(!status.unwrap().success(), "time-skew cert must cause non-zero exit");
+    assert!(
+        status.is_some(),
+        "server should exit fail-closed on time-skew cert"
+    );
+    assert!(
+        !status.unwrap().success(),
+        "time-skew cert must cause non-zero exit"
+    );
 }
 
 #[tokio::test]
@@ -965,13 +1024,19 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
         None,
         &shared_env,
     );
-    assert!(bootstrap_output.status.success(), "bootstrap-local-trust must succeed");
+    assert!(
+        bootstrap_output.status.success(),
+        "bootstrap-local-trust must succeed"
+    );
 
     let port = reserve_free_port();
     let mut server = start_server_with_env(port, &fake_home, &shared_env);
 
     let ready = wait_for_remote_tls_success(&fake_home, port, &shared_env);
-    assert!(ready.status.success(), "server should be ready before schema check");
+    assert!(
+        ready.status.success(),
+        "server should be ready before schema check"
+    );
 
     let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
         client_home.join("rocolatey/client/client.crt.pem"),
@@ -987,63 +1052,28 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
         .expect("build https client");
 
     let deny_resp = http
-        .get(format!("https://127.0.0.1:{}/rocolatey/choco/status/not-a-uuid", port))
+        .get(format!(
+            "https://127.0.0.1:{}/rocolatey/choco/status/not-a-uuid",
+            port
+        ))
         .send()
         .await
         .expect("send deny request");
     assert_eq!(deny_resp.status(), reqwest::StatusCode::BAD_REQUEST);
 
-    let deny: rocolatey_lib::server::RocoServerDenyResponse = deny_resp
-        .json()
-        .await
-        .expect("decode deny schema payload");
-    assert_eq!(deny.schema_version, rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION);
-    assert_eq!(deny.code, rocolatey_lib::server::RocoServerDenyCode::InvalidRequest);
+    let deny: rocolatey_lib::server::RocoServerDenyResponse =
+        deny_resp.json().await.expect("decode deny schema payload");
+    assert_eq!(
+        deny.schema_version,
+        rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION
+    );
+    assert_eq!(
+        deny.code,
+        rocolatey_lib::server::RocoServerDenyCode::InvalidRequest
+    );
 
     let _ = server.kill();
     let _ = server.wait();
-}
-
-fn write_manual_rotation_state(
-    server_root: &Path,
-    new_cert_pem: &[u8],
-    previous_fingerprint: &str,
-) {
-    use rocolatey_lib::bootstrap::fingerprint_full;
-    use rocolatey_lib::server::authorization::build_continuity_proof;
-
-    let identity_fingerprint = fingerprint_full(new_cert_pem).expect("fingerprint new cert");
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time after epoch");
-    let issued_at = now - Duration::from_secs(200 * 3600);
-    let rotate_after = now - Duration::from_secs(100 * 3600);
-    let overlap_until = now + Duration::from_secs(50 * 3600);
-
-    let to_rfc3339 = |d: Duration| -> String {
-        let secs = d.as_secs();
-        let dt = time::OffsetDateTime::from_unix_timestamp(secs as i64)
-            .expect("valid unix timestamp");
-        dt.format(&time::format_description::well_known::Rfc3339)
-            .expect("format rfc3339")
-    };
-
-    let continuity_proof = build_continuity_proof(previous_fingerprint, &identity_fingerprint);
-
-    let state = serde_json::json!({
-        "identity_fingerprint": identity_fingerprint,
-        "issued_at_utc": to_rfc3339(issued_at),
-        "rotate_after_utc": to_rfc3339(rotate_after),
-        "overlap_until_utc": to_rfc3339(overlap_until),
-        "jitter_seconds": 0,
-        "previous_identity_fingerprint": previous_fingerprint,
-        "continuity_proof": continuity_proof,
-    });
-
-    let state_path = server_root.join("server_rotation_state.json");
-    let serialized = serde_json::to_string_pretty(&state).expect("serialize rotation state");
-    std::fs::write(&state_path, serialized).expect("write rotation state");
 }
 
 #[test]
@@ -1059,7 +1089,10 @@ fn ssl_renewal_response_deserializes_correctly() {
 
     let parsed: rocolatey_lib::server::RocoServerTrustRenewResponse =
         serde_json::from_value(renew_json).expect("must deserialize renewal response");
-    assert_eq!(parsed.schema_version, rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION);
+    assert_eq!(
+        parsed.schema_version,
+        rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION
+    );
     assert_eq!(parsed.previous_fingerprint, "abc123");
     assert_eq!(parsed.new_fingerprint, "def456");
     assert_eq!(parsed.continuity_proof, "abc123->def456");

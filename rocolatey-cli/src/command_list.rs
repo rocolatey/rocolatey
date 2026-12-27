@@ -34,11 +34,9 @@ async fn list_remote(limitoutput: bool, json: bool, filter: &str) {
     })
     .expect("serialize list request");
 
-    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_post(
-        "/local/json",
-        &request_body,
-    )
-    .await;
+    let res =
+        rocolatey_lib::roco::roco_server::run_on_server_simple_post("/local/json", &request_body)
+            .await;
     match res {
         Some(s) => {
             if print_deny_if_present("/local/json", &s) {
@@ -50,7 +48,9 @@ async fn list_remote(limitoutput: bool, json: bool, filter: &str) {
             }
             match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
                 Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/local/json") {
+                    if let Err(err) =
+                        validate_schema_version(response.schema_version, "/local/json")
+                    {
                         anstream::eprintln!("{}", err);
                         return;
                     }
@@ -61,7 +61,10 @@ async fn list_remote(limitoutput: bool, json: bool, filter: &str) {
                     } else {
                         output_style::current()
                     };
-                    anstream::print!("{}", render_list_output(&packages, total_pkgs, limitoutput, mode));
+                    anstream::print!(
+                        "{}",
+                        render_list_output(&packages, total_pkgs, limitoutput, mode)
+                    );
                 }
                 Err(e) => anstream::eprintln!("Error parsing list response from server: {}", e),
             }
@@ -93,11 +96,16 @@ async fn list_remote_deptree(limitoutput: bool, json: bool, filter: &str) {
             let response = match serde_json::from_str::<RocoServerDependencyTreeResponse>(&s) {
                 Ok(response) => response,
                 Err(e) => {
-                    anstream::eprintln!("Error parsing dependency tree response from server: {}", e);
+                    anstream::eprintln!(
+                        "Error parsing dependency tree response from server: {}",
+                        e
+                    );
                     return;
                 }
             };
-            if let Err(err) = validate_schema_version(response.schema_version, "/local/deptree/json") {
+            if let Err(err) =
+                validate_schema_version(response.schema_version, "/local/deptree/json")
+            {
                 anstream::eprintln!("{}", err);
                 return;
             }
@@ -113,7 +121,7 @@ async fn list_remote_deptree(limitoutput: bool, json: bool, filter: &str) {
     }
 }
 
-fn list_local(matches: &clap::ArgMatches, r: bool, json: bool, filter: &String) {
+fn list_local(matches: &clap::ArgMatches, r: bool, json: bool, filter: &str) {
     if matches.get_flag("deptree") {
         let mode = if r {
             output_style::ColorMode::Never
@@ -234,7 +242,12 @@ fn dependency_tree_nodes_to_text(nodes: &[DependencyTreeNode]) -> String {
         } else {
             format!("({})", node.version)
         };
-        out.push_str(&format!("{}-{} {}\r\n", " |".repeat(node.depth), node.id, version));
+        out.push_str(&format!(
+            "{}-{} {}\r\n",
+            " |".repeat(node.depth),
+            node.id,
+            version
+        ));
         if node.missing {
             out.push_str(&format!(
                 "ERROR: failed to locate {} among local packages\r\n",
@@ -348,8 +361,14 @@ mod tests {
         let gamma_color = color_before(&out, "gamma");
 
         // alpha and beta are in the same group; gamma starts a new group.
-        assert_eq!(alpha_color, beta_color, "alpha and beta should share a color group");
-        assert_ne!(alpha_color, gamma_color, "gamma should use a different color group");
+        assert_eq!(
+            alpha_color, beta_color,
+            "alpha and beta should share a color group"
+        );
+        assert_ne!(
+            alpha_color, gamma_color,
+            "gamma should use a different color group"
+        );
     }
 
     #[test]

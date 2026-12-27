@@ -53,7 +53,7 @@ pub async fn search(matches: &clap::ArgMatches) {
     };
 
     let mut sorted: Vec<_> = pkgs.values().collect();
-    sorted.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    sorted.sort_by_key(|a| a.id.to_lowercase());
 
     anstream::print!("{}", render_search_output(&sorted, r, mode));
 }
@@ -65,11 +65,9 @@ async fn search_remote(r: bool, json: bool, pkg: &str) {
     })
     .expect("serialize search request");
 
-    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_post(
-        "/search/json",
-        &request_body,
-    )
-    .await;
+    let res =
+        rocolatey_lib::roco::roco_server::run_on_server_simple_post("/search/json", &request_body)
+            .await;
 
     match res {
         Some(s) => {
@@ -82,7 +80,9 @@ async fn search_remote(r: bool, json: bool, pkg: &str) {
             }
             match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
                 Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/search/json") {
+                    if let Err(err) =
+                        validate_schema_version(response.schema_version, "/search/json")
+                    {
                         anstream::eprintln!("{}", err);
                         return;
                     }

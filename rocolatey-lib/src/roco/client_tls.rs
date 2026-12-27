@@ -1,5 +1,5 @@
-use std::path::Path;
 use crate::server::ClientTlsConfig;
+use std::path::Path;
 
 /// Placeholder for client TLS configuration.
 /// Phase 2 implementation: just switch to HTTPS.
@@ -29,7 +29,7 @@ pub fn ensure_client_tls_materials() -> Result<(), Box<dyn std::error::Error>> {
 /// Get diagnostics about client TLS setup status
 pub fn get_client_diagnostics() -> ClientTlsDiagnostics {
     let config = ClientTlsConfig::default();
-    
+
     ClientTlsDiagnostics {
         cert_path: config.cert_path.clone(),
         cert_exists: config.cert_exists(),

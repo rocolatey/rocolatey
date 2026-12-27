@@ -34,10 +34,10 @@ async fn outdated_remote(
     pre: bool,
     ignore_pinned: bool,
     ignore_unfound: bool,
-    pkg: &String,
+    pkg: &str,
 ) {
     let request_body = serde_json::to_string(&RocoServerOutdatedRequest {
-        pkg: pkg.clone(),
+        pkg: pkg.to_owned(),
         pre,
         ignore_pinned,
         ignore_unfound,
@@ -62,21 +62,24 @@ async fn outdated_remote(
             }
             match serde_json::from_str::<RocoServerOutdatedResponse>(&s) {
                 Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/outdated/json") {
+                    if let Err(err) =
+                        validate_schema_version(response.schema_version, "/outdated/json")
+                    {
                         anstream::eprintln!("{}", err);
                         return;
                     }
                     let outdated_pkgs = response.data;
-                    let warning_count = outdated_pkgs
-                        .iter()
-                        .filter(|o| !o.exists_on_remote)
-                        .count() as i32;
+                    let warning_count =
+                        outdated_pkgs.iter().filter(|o| !o.exists_on_remote).count() as i32;
                     let mode = if r {
                         output_style::ColorMode::Never
                     } else {
                         output_style::current()
                     };
-                    anstream::print!("{}", render_outdated_output(warning_count, &outdated_pkgs, r, l, mode));
+                    anstream::print!(
+                        "{}",
+                        render_outdated_output(warning_count, &outdated_pkgs, r, l, mode)
+                    );
                 }
                 Err(e) => anstream::eprintln!("Error parsing outdated response from server: {}", e),
             }
@@ -92,7 +95,7 @@ async fn outdated_local(
     pre: bool,
     ignore_pinned: bool,
     ignore_unfound: bool,
-    pkg: &String,
+    pkg: &str,
 ) {
     if json {
         let (_, outdated_pkgs) =
@@ -116,7 +119,10 @@ async fn outdated_local(
     } else {
         output_style::current()
     };
-    anstream::print!("{}", render_outdated_output(warning_count, &outdated_pkgs, r, l, mode));
+    anstream::print!(
+        "{}",
+        render_outdated_output(warning_count, &outdated_pkgs, r, l, mode)
+    );
 }
 
 fn render_outdated_output(
@@ -196,7 +202,6 @@ fn render_version_token(remote_version: &str, mode: output_style::ColorMode) -> 
         output_style::version_stable(remote_version, mode)
     }
 }
-
 
 #[cfg(test)]
 mod tests {

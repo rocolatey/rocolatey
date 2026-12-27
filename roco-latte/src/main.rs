@@ -1,13 +1,10 @@
 use std::time::Duration;
 
-use iced::widget::{
-    button, canvas, column, container, row, scrollable, stack, text, text_input,
-};
+use iced::widget::{button, canvas, column, container, row, scrollable, stack, text, text_input};
+use iced::{keyboard, mouse, Center};
 use iced::{
-    Border, Color, Element, Fill, Length, Rectangle, Renderer, Subscription, Task, Theme,
-    Vector,
+    Border, Color, Element, Fill, Length, Rectangle, Renderer, Subscription, Task, Theme, Vector,
 };
-use iced::{mouse, Center, keyboard};
 use rocolatey_lib::roco::{get_choco_sources, local, remote, Feed, FeedType, Package};
 
 /// Number of cells in the "nightrider"-style progress bar.
@@ -194,7 +191,11 @@ fn start_search(state: &mut State, filter: String, page: usize) -> Task<Message>
         return Task::none();
     }
 
-    println!("Searching for packages matching: {} (page {})", filter, page + 1);
+    println!(
+        "Searching for packages matching: {} (page {})",
+        filter,
+        page + 1
+    );
 
     state.searching = true;
     state.animation = 0;
@@ -278,9 +279,9 @@ async fn search_packages(
     // evaluated before `find_latest_remote_packages_paged` can talk to them
     // (this also populates the NuGet V3 service index).
     let mut feed = feed;
-    feed.evaluate_feed_type().await.map_err(|e| {
-        format!("Failed to evaluate feed '{}': {}", feed.name, e)
-    })?;
+    feed.evaluate_feed_type()
+        .await
+        .map_err(|e| format!("Failed to evaluate feed '{}': {}", feed.name, e))?;
 
     if feed.feed_type == FeedType::LocalFileSystem {
         return Err(format!(
@@ -296,7 +297,7 @@ async fn search_packages(
     {
         Ok(map) => {
             let mut packages: Vec<Package> = map.into_values().collect();
-            packages.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+            packages.sort_by_key(|a| a.id.to_lowercase());
             Ok(packages)
         }
         Err(e) => Err(format!("Failed to get remote packages: {}", e)),
@@ -414,17 +415,13 @@ fn view(state: &State) -> Element<'_, Message> {
     let pagination: Element<'_, Message> = if state.packages.is_some() && !state.searching {
         let previous = button(text("← Previous"))
             .on_press_maybe((state.page > 0).then_some(Message::PreviousPage));
-        let next = button(text("Next →"))
-            .on_press_maybe(state.has_more.then_some(Message::NextPage));
+        let next =
+            button(text("Next →")).on_press_maybe(state.has_more.then_some(Message::NextPage));
 
-        row![
-            previous,
-            text(format!("Page {}", state.page + 1)),
-            next,
-        ]
-        .spacing(10)
-        .align_y(Center)
-        .into()
+        row![previous, text(format!("Page {}", state.page + 1)), next,]
+            .spacing(10)
+            .align_y(Center)
+            .into()
     } else {
         text("").size(12).into()
     };
@@ -517,7 +514,9 @@ fn search_overlay(animation: usize) -> Element<'static, Message> {
 
     container(
         column![
-            spinner.width(Length::Fixed(44.0)).height(Length::Fixed(44.0)),
+            spinner
+                .width(Length::Fixed(44.0))
+                .height(Length::Fixed(44.0)),
             text("Searching…").size(15),
             text("Press Esc to cancel").size(11),
         ]
@@ -567,8 +566,7 @@ impl canvas::Program<Message> for Spinner {
         for i in 0..DOTS {
             let progress = i as f32 / DOTS as f32;
             let angle = self.rotation + progress * std::f32::consts::TAU;
-            let position =
-                center + Vector::new(angle.cos() * radius, angle.sin() * radius);
+            let position = center + Vector::new(angle.cos() * radius, angle.sin() * radius);
 
             let color = Color {
                 a: 0.15 + 0.85 * progress * progress,

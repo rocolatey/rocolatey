@@ -181,7 +181,10 @@ mod tests {
 
         assert!(matches!(parsed.kind, AuditEventKind::Bootstrap));
         assert_eq!(parsed.request_id.as_deref(), Some("req-123"));
-        assert_eq!(parsed.full_fingerprint.as_deref(), Some("abc123fingerprint"));
+        assert_eq!(
+            parsed.full_fingerprint.as_deref(),
+            Some("abc123fingerprint")
+        );
         assert_eq!(parsed.message, "Server bootstrapped");
     }
 
@@ -253,8 +256,7 @@ mod tests {
         let log_path = make_temp_log_path();
 
         for i in 0..3 {
-            let event =
-                AuditEvent::new(AuditEventKind::Rotation, format!("rotation event {}", i));
+            let event = AuditEvent::new(AuditEventKind::Rotation, format!("rotation event {}", i));
             emit_audit_event(&log_path, &event);
         }
 

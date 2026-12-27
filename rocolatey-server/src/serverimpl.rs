@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Manfred Wallner
 // SPDX-License-Identifier: BUSL-1.1
 
-use std::sync::OnceLock;
 use chrono::Utc;
+use std::sync::OnceLock;
 use uuid::Uuid;
 use warp::http::StatusCode;
 use warp::Filter;
@@ -16,13 +16,11 @@ use crate::authorized_keys_runtime::AuthorizedKeysRuntime;
 
 use rocolatey_lib::roco::{
     get_choco_sources,
-    local::{
-        get_dependency_tree_nodes, get_local_bad_packages, get_local_packages,
-    },
+    local::{get_dependency_tree_nodes, get_local_bad_packages, get_local_packages},
     remote::{find_packages, get_outdated_packages, get_outdated_packages_text},
 };
-use rocolatey_lib::server::authorization;
 use rocolatey_lib::server::audit;
+use rocolatey_lib::server::authorization;
 use rocolatey_lib::server::JobState;
 use rocolatey_lib::server::JobStatus;
 use rocolatey_lib::server::RocoServerChocoCommandRequest;
@@ -49,14 +47,11 @@ pub(crate) fn install_authorization_runtime(runtime: AuthorizedKeysRuntime) {
 }
 
 fn get_authorization_runtime() -> AuthorizedKeysRuntime {
-    AUTH_RUNTIME
-        .get()
-        .cloned()
-        .unwrap_or_else(|| {
-            let default_path = rocolatey_lib::server::default_server_authorized_keys_path();
-            AuthorizedKeysRuntime::from_file(&default_path)
-                .unwrap_or_else(|_| AuthorizedKeysRuntime::empty_unhealthy(&default_path))
-        })
+    AUTH_RUNTIME.get().cloned().unwrap_or_else(|| {
+        let default_path = rocolatey_lib::server::default_server_authorized_keys_path();
+        AuthorizedKeysRuntime::from_file(&default_path)
+            .unwrap_or_else(|_| AuthorizedKeysRuntime::empty_unhealthy(&default_path))
+    })
 }
 
 fn new_request_id() -> String {
@@ -98,7 +93,6 @@ fn deny_as_rejection_with_status(
     );
     warp::reject::custom(PhaseAuthError { response, status })
 }
-
 
 /// Check authorization for a protected route.
 /// Returns Ok(()) if authorized, Err(warp::Rejection) if unauthorized.
@@ -163,7 +157,10 @@ fn check_protected_route_auth(
                 RocoServerDenyCode::TimeSkewExceeded,
                 "Clock skew exceeded 8 minutes. Fail-closed policy denied the request.".to_string(),
                 None,
-                Some("Check host time synchronization and retry after correcting system clock.".to_string()),
+                Some(
+                    "Check host time synchronization and retry after correcting system clock."
+                        .to_string(),
+                ),
             );
             audit::emit_audit_event(
                 &audit::server_audit_log_path(),
@@ -210,7 +207,8 @@ fn check_protected_route_auth(
 
     if auth_runtime.authorized_key_count() == 0 {
         if let Some(client_fingerprint) = client_fingerprint_hint {
-            let override_path = rocolatey_lib::server::ServerTlsConfig::default().emergency_override_path();
+            let override_path =
+                rocolatey_lib::server::ServerTlsConfig::default().emergency_override_path();
             match authorization::consume_emergency_override(
                 &override_path,
                 &client_fingerprint,
@@ -305,8 +303,6 @@ struct PhaseAuthError {
 
 impl warp::reject::Reject for PhaseAuthError {}
 
-
-
 fn build_trust_state_response(request_id: String) -> RocoServerTrustStateResponse {
     let auth_runtime = get_authorization_runtime();
     let server_key_present = rocolatey_lib::server::default_server_key_path().exists();
@@ -341,231 +337,296 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("local" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            match get_local_packages("all") {
-                Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                    warp::reply::json(&RocoServerPackagesResponse {
-                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                        total_count: Some(total_count),
-                        data,
-                    }),
-                    StatusCode::OK,
-                )),
-                Err(err) => Err(deny_as_rejection(
-                    &request_id,
-                    RocoServerDenyCode::InternalAuthorizationError,
-                    format!("Error: {}", err),
-                    None,
-                )),
-            }
-        });
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                match get_local_packages("all") {
+                    Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
+                        warp::reply::json(&RocoServerPackagesResponse {
+                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                            total_count: Some(total_count),
+                            data,
+                        }),
+                        StatusCode::OK,
+                    )),
+                    Err(err) => Err(deny_as_rejection(
+                        &request_id,
+                        RocoServerDenyCode::InternalAuthorizationError,
+                        format!("Error: {}", err),
+                        None,
+                    )),
+                }
+            },
+        );
 
     let local_json_post = api_base
         .and(warp::path!("local" / "json"))
         .and(warp::path::end())
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|req: RocoServerListRequest, client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            match get_local_packages(&req.filter) {
-                Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                    warp::reply::json(&RocoServerPackagesResponse {
-                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                        total_count: Some(total_count),
-                        data,
-                    }),
-                    StatusCode::OK,
-                )),
-                Err(err) => Err(deny_as_rejection(
-                    &request_id,
-                    RocoServerDenyCode::InternalAuthorizationError,
-                    format!("Error: {}", err),
-                    None,
-                )),
-            }
-        });
+        .and_then(
+            |req: RocoServerListRequest,
+             client_fingerprint_hint: Option<String>,
+             request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                match get_local_packages(&req.filter) {
+                    Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
+                        warp::reply::json(&RocoServerPackagesResponse {
+                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                            total_count: Some(total_count),
+                            data,
+                        }),
+                        StatusCode::OK,
+                    )),
+                    Err(err) => Err(deny_as_rejection(
+                        &request_id,
+                        RocoServerDenyCode::InternalAuthorizationError,
+                        format!("Error: {}", err),
+                        None,
+                    )),
+                }
+            },
+        );
 
     let bad_json = api_base
         .and(warp::path!("bad" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            match get_local_bad_packages() {
-                Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                    warp::reply::json(&RocoServerPackagesResponse {
-                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                        total_count: Some(data.len()),
-                        data,
-                    }),
-                    StatusCode::OK,
-                )),
-                Err(err) => Err(deny_as_rejection(
-                    &request_id,
-                    RocoServerDenyCode::InternalAuthorizationError,
-                    format!("Error: {}", err),
-                    None,
-                )),
-            }
-        });
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                match get_local_bad_packages() {
+                    Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
+                        warp::reply::json(&RocoServerPackagesResponse {
+                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                            total_count: Some(data.len()),
+                            data,
+                        }),
+                        StatusCode::OK,
+                    )),
+                    Err(err) => Err(deny_as_rejection(
+                        &request_id,
+                        RocoServerDenyCode::InternalAuthorizationError,
+                        format!("Error: {}", err),
+                        None,
+                    )),
+                }
+            },
+        );
 
     let source_json = api_base
         .and(warp::path!("source" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            match get_choco_sources() {
-                Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                    warp::reply::json(&RocoServerFeedsResponse {
-                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                        data,
-                    }),
-                    StatusCode::OK,
-                )),
-                Err(err) => Err(deny_as_rejection(
-                    &request_id,
-                    RocoServerDenyCode::InternalAuthorizationError,
-                    format!("Error: {}", err),
-                    None,
-                )),
-            }
-        });
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                match get_choco_sources() {
+                    Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
+                        warp::reply::json(&RocoServerFeedsResponse {
+                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                            data,
+                        }),
+                        StatusCode::OK,
+                    )),
+                    Err(err) => Err(deny_as_rejection(
+                        &request_id,
+                        RocoServerDenyCode::InternalAuthorizationError,
+                        format!("Error: {}", err),
+                        None,
+                    )),
+                }
+            },
+        );
 
     let trust_state_json = api_base
         .and(warp::path!("trust" / "state" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            Ok::<_, warp::Rejection>(warp::reply::json(&build_trust_state_response(request_id)))
-        });
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                Ok::<_, warp::Rejection>(warp::reply::json(&build_trust_state_response(request_id)))
+            },
+        );
 
     let outdated = api_base
         .and(warp::path("outdated"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| req_outdated(false, false, client_fingerprint_hint, request_id));
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| {
+                req_outdated(false, false, client_fingerprint_hint, request_id)
+            },
+        );
 
     let outdated_r = api_base
         .and(warp::path!("outdated" / "r"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| req_outdated(true, false, client_fingerprint_hint, request_id));
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| {
+                req_outdated(true, false, client_fingerprint_hint, request_id)
+            },
+        );
 
     let outdated_l = api_base
         .and(warp::path!("outdated" / "l"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| req_outdated(false, true, client_fingerprint_hint, request_id));
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| {
+                req_outdated(false, true, client_fingerprint_hint, request_id)
+            },
+        );
 
     let outdated_json = api_base
         .and(warp::path!("outdated" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            let (_, data) = get_outdated_packages("all", false, false, true, true).await;
-            Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerOutdatedResponse {
-                schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                data,
-            }))
-        })
+        .and_then(
+            |client_fingerprint_hint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                let (_, data) = get_outdated_packages("all", false, false, true, true).await;
+                Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerOutdatedResponse {
+                    schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                    data,
+                }))
+            },
+        )
         .or(api_base
             .and(warp::path!("outdated" / "json"))
             .and(warp::path::end())
             .and(warp::post())
             .and(warp::body::json())
-            .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+            .and(warp::header::optional::<String>(
+                authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+            ))
             .and(with_request_id())
-            .and_then(|req: RocoServerOutdatedRequest, client_fingerprint_hint: Option<String>, request_id: String| async move {
-                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-                let (_, data) = get_outdated_packages(
-                    &req.pkg,
-                    false,
-                    req.pre,
-                    req.ignore_pinned,
-                    req.ignore_unfound,
-                )
-                .await;
-                Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerOutdatedResponse {
-                    schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                    data,
-                }))
-            }));
+            .and_then(
+                |req: RocoServerOutdatedRequest,
+                 client_fingerprint_hint: Option<String>,
+                 request_id: String| async move {
+                    check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                    let (_, data) = get_outdated_packages(
+                        &req.pkg,
+                        false,
+                        req.pre,
+                        req.ignore_pinned,
+                        req.ignore_unfound,
+                    )
+                    .await;
+                    Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerOutdatedResponse {
+                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                        data,
+                    }))
+                },
+            ));
 
     let local_deptree_json = api_base
         .and(warp::path!("local" / "deptree" / "json"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|req: RocoServerListRequest, client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerDependencyTreeResponse {
-                schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                data: get_dependency_tree_nodes(&req.filter),
-            }))
-        });
+        .and_then(
+            |req: RocoServerListRequest,
+             client_fingerprint_hint: Option<String>,
+             request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                Ok::<_, warp::Rejection>(warp::reply::json(&RocoServerDependencyTreeResponse {
+                    schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                    data: get_dependency_tree_nodes(&req.filter),
+                }))
+            },
+        );
 
     let search_json = api_base
         .and(warp::path!("search" / "json"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
-        .and_then(|req: RocoServerSearchRequest, client_fingerprint_hint: Option<String>, request_id: String| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            let terms: Vec<&str> = req.terms.iter().map(|s| s.as_str()).collect();
-            match find_packages(&terms, false, req.prerelease).await {
-                Ok(map) => {
-                    let mut pkgs: Vec<_> = map.into_values().collect();
-                    pkgs.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
-                    Ok::<_, warp::Rejection>(warp::reply::with_status(
-                        warp::reply::json(&RocoServerPackagesResponse {
-                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                            total_count: Some(pkgs.len()),
-                            data: pkgs,
-                        }),
-                        StatusCode::OK,
-                    ))
-                }
-                Err(err) => {
-                    Err(deny_as_rejection(
+        .and_then(
+            |req: RocoServerSearchRequest,
+             client_fingerprint_hint: Option<String>,
+             request_id: String| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                let terms: Vec<&str> = req.terms.iter().map(|s| s.as_str()).collect();
+                match find_packages(&terms, false, req.prerelease).await {
+                    Ok(map) => {
+                        let mut pkgs: Vec<_> = map.into_values().collect();
+                        pkgs.sort_by_key(|a| a.id.to_lowercase());
+                        Ok::<_, warp::Rejection>(warp::reply::with_status(
+                            warp::reply::json(&RocoServerPackagesResponse {
+                                schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                                total_count: Some(pkgs.len()),
+                                data: pkgs,
+                            }),
+                            StatusCode::OK,
+                        ))
+                    }
+                    Err(err) => Err(deny_as_rejection(
                         &request_id,
                         RocoServerDenyCode::InternalAuthorizationError,
                         format!("Error: {}", err),
                         None,
-                    ))
+                    )),
                 }
-            }
-        });
+            },
+        );
 
     let runchoco = api_base
         .and(warp::path!("choco"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
         .and(store_filter.clone())
         .and_then(
-            |cmd: RocoServerChocoCommandRequest, client_fingerprint_hint: Option<String>, request_id: String, store: JobStore| async move {
+            |cmd: RocoServerChocoCommandRequest,
+             client_fingerprint_hint: Option<String>,
+             request_id: String,
+             store: JobStore| async move {
                 // Check authorization for protected route
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
 
@@ -615,37 +676,44 @@ pub(crate) fn create_warp_filter(
     let status_get = api_base
         .and(warp::path!("choco" / "status" / String))
         .and(warp::get())
-        .and(warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER))
+        .and(warp::header::optional::<String>(
+            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
+        ))
         .and(with_request_id())
         .and(store_filter.clone())
-        .and_then(move |id_str: String, client_fingerprint_hint: Option<String>, request_id: String, store: JobStore| async move {
-            check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-            match Uuid::parse_str(&id_str) {
-                Ok(id) => {
-                    let map = store.read().await;
-                    match map.get(&id) {
-                        Some(job) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                            warp::reply::json(&job),
-                            warp::http::StatusCode::OK,
-                        )),
-                        None => Err(deny_as_rejection_with_status(
-                            &request_id,
-                            RocoServerDenyCode::ResourceNotFound,
-                            "Not found".to_string(),
-                            None,
-                            StatusCode::NOT_FOUND,
-                        )),
+        .and_then(
+            move |id_str: String,
+                  client_fingerprint_hint: Option<String>,
+                  request_id: String,
+                  store: JobStore| async move {
+                check_protected_route_auth(&request_id, client_fingerprint_hint)?;
+                match Uuid::parse_str(&id_str) {
+                    Ok(id) => {
+                        let map = store.read().await;
+                        match map.get(&id) {
+                            Some(job) => Ok::<_, warp::Rejection>(warp::reply::with_status(
+                                warp::reply::json(&job),
+                                warp::http::StatusCode::OK,
+                            )),
+                            None => Err(deny_as_rejection_with_status(
+                                &request_id,
+                                RocoServerDenyCode::ResourceNotFound,
+                                "Not found".to_string(),
+                                None,
+                                StatusCode::NOT_FOUND,
+                            )),
+                        }
                     }
+                    Err(_) => Err(deny_as_rejection_with_status(
+                        &request_id,
+                        RocoServerDenyCode::InvalidRequest,
+                        "Bad id".to_string(),
+                        None,
+                        StatusCode::BAD_REQUEST,
+                    )),
                 }
-                Err(_) => Err(deny_as_rejection_with_status(
-                    &request_id,
-                    RocoServerDenyCode::InvalidRequest,
-                    "Bad id".to_string(),
-                    None,
-                    StatusCode::BAD_REQUEST,
-                )),
-            }
-        });
+            },
+        );
 
     let routes = local_json
         .or(local_json_post)
@@ -678,7 +746,9 @@ pub(crate) fn create_warp_filter(
 }
 
 /// Handle PhaseAuthError rejections and convert them to HTTP responses
-async fn handle_phase_auth_rejection(err: warp::Rejection) -> Result<impl warp::Reply, warp::Rejection> {
+async fn handle_phase_auth_rejection(
+    err: warp::Rejection,
+) -> Result<impl warp::Reply, warp::Rejection> {
     if let Some(auth_err) = err.find::<PhaseAuthError>() {
         return Ok(warp::reply::with_status(
             warp::reply::json(&auth_err.response),
@@ -713,7 +783,8 @@ pub(crate) fn create_renewal_filter(
                     audit::AuditEventKind::Renewal,
                     format!(
                         "Renewal served: {} -> {}",
-                        &(*previous_fingerprint)[..std::cmp::min(12, (*previous_fingerprint).len())],
+                        &(*previous_fingerprint)
+                            [..std::cmp::min(12, (*previous_fingerprint).len())],
                         &(*new_fingerprint)[..std::cmp::min(12, (*new_fingerprint).len())]
                     ),
                 ),
@@ -726,10 +797,7 @@ pub(crate) fn create_renewal_filter(
                 new_fingerprint: (*new_fingerprint).clone(),
                 issued_at_utc: (*issued_at_utc).clone(),
             };
-            warp::reply::with_status(
-                warp::reply::json(&response),
-                StatusCode::OK,
-            )
+            warp::reply::with_status(warp::reply::json(&response), StatusCode::OK)
         })
         .recover(|_| async { Ok::<_, std::convert::Infallible>(StatusCode::NOT_FOUND) })
 }
@@ -849,7 +917,7 @@ async fn read_stream_into_logs<R: tokio::io::AsyncRead + Unpin + Send + 'static>
             Ok(_) => {
                 // convert bytes to string, replacing invalid UTF-8 sequences
                 let s = String::from_utf8_lossy(&buf);
-                let line = s.trim_end_matches(|c| c == '\n' || c == '\r');
+                let line = s.trim_end_matches(['\n', '\r']);
 
                 let mut map = store.write().await;
                 if let Some(job) = map.get_mut(&id) {
@@ -1164,11 +1232,7 @@ mod phase7_integration_tests {
         ];
 
         for path in routes {
-            let response = request()
-                .method("GET")
-                .path(path)
-                .reply(&warp_filter)
-                .await;
+            let response = request().method("GET").path(path).reply(&warp_filter).await;
 
             assert_eq!(
                 response.status(),
@@ -1261,8 +1325,12 @@ mod phase7_integration_tests {
 
         assert_eq!(resp.status(), 200);
         let parsed: rocolatey_lib::server::RocoServerTrustRenewResponse =
-            serde_json::from_slice(resp.body()).expect("must deserialize to RocoServerTrustRenewResponse");
-        assert_eq!(parsed.schema_version, rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION);
+            serde_json::from_slice(resp.body())
+                .expect("must deserialize to RocoServerTrustRenewResponse");
+        assert_eq!(
+            parsed.schema_version,
+            rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION
+        );
         assert_eq!(parsed.new_server_cert_pem, "new-cert-pem-data");
         assert_eq!(parsed.continuity_proof, "continuity-proof-data");
         assert_eq!(parsed.previous_fingerprint, "prev-fp-data");

@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Manfred Wallner
 // SPDX-License-Identifier: BUSL-1.1
 
-use std::path::Path;
 use rocolatey_lib::server::ServerTlsConfig;
+use std::path::Path;
 
 /// Placeholder for TLS validation.
 /// Phase 2: warp's tls().cert_path().key_path() methods handle loading.
@@ -29,4 +29,3 @@ pub fn ensure_server_tls_materials() -> Result<(), Box<dyn std::error::Error>> {
     let config = ServerTlsConfig::default();
     rocolatey_lib::bootstrap::bootstrap_server_tls(&config)
 }
-

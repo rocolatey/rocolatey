@@ -2,9 +2,11 @@ use reqwest::header::CONTENT_TYPE;
 use serde_json;
 use std::time::Duration;
 
-use crate::server::{JobStatus, RocoServerChocoCommandRequest, ClientTlsConfig, RocoServerTrustRenewResponse};
-use reqwest::ClientBuilder;
 use crate::roco::client_tls;
+use crate::server::{
+    ClientTlsConfig, JobStatus, RocoServerChocoCommandRequest, RocoServerTrustRenewResponse,
+};
+use reqwest::ClientBuilder;
 
 fn client_fingerprint_header_value(
     tls_config: &ClientTlsConfig,
@@ -35,7 +37,8 @@ fn build_client_with_config(
                  Copy the server's certificate PEM there before running remote commands \
                  (see `roco setup` for guidance).",
                 tls_config.known_server_keys_path.display()
-            ).into());
+            )
+            .into());
         }
 
         let pem = tls_config.read_known_server_keys().map_err(|e| {
@@ -73,8 +76,16 @@ fn build_client_with_config(
     }
 }
 
-fn resolve_server_url(server_ip: &str, server_port: u16, scheme: &str, request_path: &str) -> String {
-    format!("{}://{}:{}/rocolatey{}", scheme, server_ip, server_port, request_path)
+fn resolve_server_url(
+    server_ip: &str,
+    server_port: u16,
+    scheme: &str,
+    request_path: &str,
+) -> String {
+    format!(
+        "{}://{}:{}/rocolatey{}",
+        scheme, server_ip, server_port, request_path
+    )
 }
 
 fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
@@ -85,7 +96,10 @@ fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
 
     anstream::eprintln!(
         "Server deny on {}: code={:?} request_id={} message={}",
-        endpoint, deny.code, deny.request_id, deny.message
+        endpoint,
+        deny.code,
+        deny.request_id,
+        deny.message
     );
 
     if let Some(hint) = deny.enrollment_hint {
@@ -135,7 +149,9 @@ pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) ->
         Err(e) => {
             if handle_tls_cert_error(&e).await {
                 // Renewal succeeded — caller should retry the original request
-                anstream::eprintln!("[INFO] Server certificate renewed. Please retry your request.");
+                anstream::eprintln!(
+                    "[INFO] Server certificate renewed. Please retry your request."
+                );
             } else {
                 anstream::eprintln!("Request to {} failed: {}", url, e);
             }
@@ -181,7 +197,9 @@ pub async fn run_on_server_simple_get_with_config(
         },
         Err(e) => {
             if handle_tls_cert_error(&e).await {
-                anstream::eprintln!("[INFO] Server certificate renewed. Please retry your request.");
+                anstream::eprintln!(
+                    "[INFO] Server certificate renewed. Please retry your request."
+                );
             } else {
                 anstream::eprintln!("Request to {} failed: {}", url, e);
             }
@@ -225,7 +243,9 @@ pub async fn run_on_server_simple_post(request_path: &str, request_body: &str) -
         },
         Err(e) => {
             if handle_tls_cert_error(&e).await {
-                anstream::eprintln!("[INFO] Server certificate renewed. Please retry your request.");
+                anstream::eprintln!(
+                    "[INFO] Server certificate renewed. Please retry your request."
+                );
             } else {
                 anstream::eprintln!("Request to {} failed: {}", url, e);
             }
@@ -271,7 +291,9 @@ pub async fn run_on_server_simple_post_with_config(
         },
         Err(e) => {
             if handle_tls_cert_error(&e).await {
-                anstream::eprintln!("[INFO] Server certificate renewed. Please retry your request.");
+                anstream::eprintln!(
+                    "[INFO] Server certificate renewed. Please retry your request."
+                );
             } else {
                 anstream::eprintln!("Request to {} failed: {}", url, e);
             }
@@ -314,7 +336,7 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     let poll_millis = crate::server::get_server_poll_interval_millis();
 
     let command = choco_args
-        .get(0)
+        .first()
         .map(|s| s.to_string())
         .unwrap_or_else(|| "upgrade".to_string());
     let mut args: Vec<String> = choco_args.iter().skip(1).map(|s| s.to_string()).collect();
@@ -332,7 +354,7 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     // send POST -> get id
     let body_json = serde_json::to_string(&body).expect("serialize body");
     let resp = client
-        .post(&format!("{}/choco", base))
+        .post(format!("{}/choco", base))
         .header(CONTENT_TYPE, "application/json")
         .header(
             crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
@@ -371,7 +393,9 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
         }
         Err(e) => {
             if handle_tls_cert_error(&e).await {
-                anstream::eprintln!("[INFO] Server certificate renewed. Please retry your request.");
+                anstream::eprintln!(
+                    "[INFO] Server certificate renewed. Please retry your request."
+                );
             } else {
                 anstream::eprintln!("request failed: {}", e);
             }
@@ -385,7 +409,7 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(poll_millis)).await;
         let status_resp = client
-            .get(&format!("{}/choco/status/{}", base, id))
+            .get(format!("{}/choco/status/{}", base, id))
             .header(
                 crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
                 client_fingerprint_header_value(&ClientTlsConfig::default()).unwrap_or_default(),
@@ -545,10 +569,7 @@ pub async fn try_renew_pinned_server_cert() -> Result<bool, Box<dyn std::error::
     };
 
     if !resp.status().is_success() {
-        anstream::eprintln!(
-            "[WARN] Renewal endpoint returned status {}",
-            resp.status()
-        );
+        anstream::eprintln!("[WARN] Renewal endpoint returned status {}", resp.status());
         record_renewal_attempt();
         return Ok(false);
     }
@@ -556,9 +577,8 @@ pub async fn try_renew_pinned_server_cert() -> Result<bool, Box<dyn std::error::
     let renew_response: RocoServerTrustRenewResponse = resp.json().await?;
 
     // Verify continuity proof
-    let old_fingerprint = crate::bootstrap::fingerprint_full(
-        &std::fs::read(&tls_config.known_server_keys_path)?,
-    )?;
+    let old_fingerprint =
+        crate::bootstrap::fingerprint_full(&std::fs::read(&tls_config.known_server_keys_path)?)?;
 
     if renew_response.previous_fingerprint != old_fingerprint {
         anstream::eprintln!(
@@ -574,25 +594,22 @@ pub async fn try_renew_pinned_server_cert() -> Result<bool, Box<dyn std::error::
     );
 
     if expected_proof != renew_response.continuity_proof {
-        anstream::eprintln!(
-            "[WARN] Renewal continuity proof mismatch. Possible MITM."
-        );
+        anstream::eprintln!("[WARN] Renewal continuity proof mismatch. Possible MITM.");
         record_renewal_attempt();
         return Ok(false);
     }
 
     // Update pinned server cert
     let new_cert_pem = renew_response.new_server_cert_pem.as_bytes();
-    crate::bootstrap::write_atomic_with_backup(
-        &tls_config.known_server_keys_path,
-        new_cert_pem,
-    )?;
+    crate::bootstrap::write_atomic_with_backup(&tls_config.known_server_keys_path, new_cert_pem)?;
 
-    let new_short = crate::server::authorization::short_fingerprint(&renew_response.new_fingerprint);
+    let new_short =
+        crate::server::authorization::short_fingerprint(&renew_response.new_fingerprint);
     let old_short = crate::server::authorization::short_fingerprint(&old_fingerprint);
     anstream::println!(
         "[OK] Server certificate renewed: {} -> {} (overlap window auto-renewal)",
-        old_short, new_short
+        old_short,
+        new_short
     );
 
     record_renewal_attempt();

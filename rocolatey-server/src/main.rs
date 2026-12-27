@@ -127,7 +127,7 @@ async fn run_server(bind_addr: &str, bind_port: u16) {
     // Check if authorized_keys is valid (empty file is OK, unreadable/invalid is not)
     let tls_config = rocolatey_lib::server::ServerTlsConfig::default();
     match rocolatey_lib::bootstrap::validate_authorized_keys_file(&tls_config) {
-        Ok(entry_count) if entry_count == 0 => {
+        Ok(0) => {
             println!(" server in EMPTY ENROLLMENT MODE (no authorized clients)");
             rocolatey_lib::server::audit::emit_audit_event(
                 &rocolatey_lib::server::audit::server_audit_log_path(),
@@ -235,7 +235,10 @@ async fn run_server(bind_addr: &str, bind_port: u16) {
             std::process::exit(1);
         }
         Some(Err(e)) => {
-            eprintln!("Fail-closed: could not validate server certificate time: {}", e);
+            eprintln!(
+                "Fail-closed: could not validate server certificate time: {}",
+                e
+            );
             std::process::exit(1);
         }
         None => {}
@@ -260,22 +263,20 @@ async fn run_server(bind_addr: &str, bind_port: u16) {
     // Check if we're in the overlap window and start renewal server if so
     match rocolatey_lib::bootstrap::check_overlap_window(&tls_config) {
         Ok(Some((prev_cert, _prev_key))) => {
-            let state = rocolatey_lib::bootstrap::load_rotation_state(
-                &tls_config.rotation_state_path(),
-            )
-            .unwrap_or(None);
+            let state =
+                rocolatey_lib::bootstrap::load_rotation_state(&tls_config.rotation_state_path())
+                    .unwrap_or(None);
             if let Some(state) = state {
                 let renew_port = bind_port + 1;
                 let renew_addr: std::net::Ipv4Addr = bind_addr.parse().unwrap();
-                let renew_socket = std::net::SocketAddr::new(
-                    std::net::IpAddr::V4(renew_addr),
-                    renew_port,
-                );
+                let renew_socket =
+                    std::net::SocketAddr::new(std::net::IpAddr::V4(renew_addr), renew_port);
 
-                let new_cert_pem = std::fs::read_to_string(&tls_config.cert_path)
-                    .unwrap_or_default();
-                let prev_fingerprint = rocolatey_lib::server::authorization::fingerprint_from_cert(&prev_cert)
-                    .unwrap_or_default();
+                let new_cert_pem =
+                    std::fs::read_to_string(&tls_config.cert_path).unwrap_or_default();
+                let prev_fingerprint =
+                    rocolatey_lib::server::authorization::fingerprint_from_cert(&prev_cert)
+                        .unwrap_or_default();
                 let new_fingerprint = state.identity_fingerprint.clone();
                 let continuity_proof = state.continuity_proof.clone().unwrap_or_default();
                 let issued_at = state.issued_at_utc.to_rfc3339();
@@ -389,22 +390,22 @@ fn main() -> Result<(), Box<dyn Error>> {
             let running = Arc::new(AtomicBool::new(true));
             let running_clone = running.clone();
 
-            let status_handle =
-                match service_control_handler::register(WINDOWS_SERVICE_NAME, move |control_event| {
-                    match control_event {
-                        ServiceControl::Stop => {
-                            running_clone.store(false, Ordering::SeqCst);
-                            ServiceControlHandlerResult::NoError
-                        }
-                        _ => ServiceControlHandlerResult::NotImplemented,
+            let status_handle = match service_control_handler::register(
+                WINDOWS_SERVICE_NAME,
+                move |control_event| match control_event {
+                    ServiceControl::Stop => {
+                        running_clone.store(false, Ordering::SeqCst);
+                        ServiceControlHandlerResult::NoError
                     }
-                }) {
-                    Ok(h) => h,
-                    Err(e) => {
-                        eprintln!("service handler registration failed: {:?}", e);
-                        return;
-                    }
-                };
+                    _ => ServiceControlHandlerResult::NotImplemented,
+                },
+            ) {
+                Ok(h) => h,
+                Err(e) => {
+                    eprintln!("service handler registration failed: {:?}", e);
+                    return;
+                }
+            };
 
             // update status to running
             let _ = status_handle.set_service_status(ServiceStatus {
@@ -446,9 +447,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             };
             let (use_env_bind_port, env_bind_port) = rocolatey_lib::server::get_server_port();
             let bind_port = if use_env_bind_port {
-                env_bind_port
-                    .parse::<u16>()
-                    .expect("invalid port number")
+                env_bind_port.parse::<u16>().expect("invalid port number")
             } else {
                 default_bind_port
             };

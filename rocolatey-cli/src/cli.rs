@@ -6,7 +6,7 @@ pub fn build_cli() -> Command {
         .short('r')
         .long("limitoutput")
         .action(ArgAction::SetTrue)
-      .help("limit output to essential information (automation-safe, no ANSI colors)");
+        .help("limit output to essential information (automation-safe, no ANSI colors)");
     let common_arg_json_output: Arg = Arg::new("json-output")
         .long("json")
         .action(ArgAction::SetTrue)
@@ -32,7 +32,7 @@ pub fn build_cli() -> Command {
         .global(true)
         .default_value("auto")
         .value_parser(["auto", "always", "never"])
-      .help("Control color output: auto (default), always, or never. -r always stays uncolored");
+        .help("Control color output: auto (default), always, or never. -r always stays uncolored");
 
     Command::new("Rocolatey")
     .version("0.9.5")

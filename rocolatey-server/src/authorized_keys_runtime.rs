@@ -16,7 +16,8 @@ pub struct AuthorizedKeysRuntime {
 
 impl AuthorizedKeysRuntime {
     pub fn from_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let parsed = rocolatey_lib::server::authorization::load_authorized_keys_with_warnings(path)?;
+        let parsed =
+            rocolatey_lib::server::authorization::load_authorized_keys_with_warnings(path)?;
         for warning in &parsed.warnings {
             rocolatey_lib::server::audit::emit_audit_event(
                 &rocolatey_lib::server::audit::server_audit_log_path(),
@@ -78,7 +79,8 @@ impl AuthorizedKeysRuntime {
                     &rocolatey_lib::server::audit::server_audit_log_path(),
                     &rocolatey_lib::server::audit::AuditEvent::new(
                         rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                        "authorized_keys RwLock was poisoned; recovered key set from poison".to_string(),
+                        "authorized_keys RwLock was poisoned; recovered key set from poison"
+                            .to_string(),
                     ),
                 );
             }
@@ -150,15 +152,15 @@ impl AuthorizedKeysRuntime {
                         // Only reload when the target file (or its temp variant) is affected
                         let relevant = ev.paths.iter().any(|p| {
                             p.file_name() == watch_filename.as_deref()
-                                || p.file_name()
-                                    .and_then(|n| n.to_str())
-                                    .map_or(false, |n| n.starts_with(".tmp.") && {
+                                || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                                    n.starts_with(".tmp.") && {
                                         // Check if the temp file belongs to our target
-                                        watch_filename.as_ref().map_or(false, |target| {
+                                        watch_filename.as_ref().is_some_and(|target| {
                                             let target_str = target.to_string_lossy();
                                             n.contains(&*target_str)
                                         })
-                                    })
+                                    }
+                                })
                         });
                         if !relevant {
                             continue;

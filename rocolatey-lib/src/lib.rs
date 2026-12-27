@@ -1,7 +1,7 @@
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::path::{Path, PathBuf};
-use std::fs;
 
 use crate::roco::roco_server;
 
@@ -14,8 +14,8 @@ pub mod server {
     use crate::roco::{Feed, OutdatedInfo, Package};
     use std::path::PathBuf;
 
-    pub mod authorization;
     pub mod audit;
+    pub mod authorization;
 
     pub const ROCO_SERVER_DEFAULT_PORT: &str = "29295"; // derived from "ro" = 0x726F;
     pub const ROCO_SERVER_SCHEMA_VERSION: u32 = 1;
@@ -172,7 +172,6 @@ pub mod server {
         pub missing: bool,
     }
 
-
     pub fn get_server_port() -> (bool, String) {
         std::env::var("ROCO_SERVER_PORT")
             .map(|v| (true, v))
@@ -305,14 +304,6 @@ pub mod server {
             }
         }
 
-        pub fn default() -> Self {
-            ServerTlsConfig {
-                cert_path: default_server_cert_path(),
-                key_path: default_server_key_path(),
-                authorized_keys_path: default_server_authorized_keys_path(),
-            }
-        }
-
         pub fn cert_exists(&self) -> bool {
             self.cert_path.exists()
         }
@@ -373,6 +364,16 @@ pub mod server {
         }
     }
 
+    impl Default for ServerTlsConfig {
+        fn default() -> Self {
+            ServerTlsConfig {
+                cert_path: default_server_cert_path(),
+                key_path: default_server_key_path(),
+                authorized_keys_path: default_server_authorized_keys_path(),
+            }
+        }
+    }
+
     #[derive(Debug, Clone)]
     pub struct ClientTlsConfig {
         pub cert_path: PathBuf,
@@ -386,14 +387,6 @@ pub mod server {
                 cert_path,
                 key_path,
                 known_server_keys_path,
-            }
-        }
-
-        pub fn default() -> Self {
-            ClientTlsConfig {
-                cert_path: default_client_cert_path(),
-                key_path: default_client_key_path(),
-                known_server_keys_path: default_client_known_server_keys_path(),
             }
         }
 
@@ -429,6 +422,16 @@ pub mod server {
         }
     }
 
+    impl Default for ClientTlsConfig {
+        fn default() -> Self {
+            ClientTlsConfig {
+                cert_path: default_client_cert_path(),
+                key_path: default_client_key_path(),
+                known_server_keys_path: default_client_known_server_keys_path(),
+            }
+        }
+    }
+
     /// Server TLS diagnostics for setup and troubleshooting
     #[derive(Debug, Clone)]
     pub struct ServerTlsDiagnostics {
@@ -448,13 +451,16 @@ pub mod server {
 /// Bootstrap and key generation utilities for TLS certificate setup
 pub mod bootstrap {
     use super::*;
-    use sha2::Digest;
-    use sha2::Sha256;
     use base64::Engine;
     use serde::{Deserialize, Serialize};
+    use sha2::Digest;
+    use sha2::Sha256;
 
     /// Certificate validity period in days
     const CERT_VALIDITY_DAYS: u32 = 360;
+
+    /// PEM-encoded certificate and private key material from a previous rotation.
+    pub type OverlapWindowMaterials = (Vec<u8>, Vec<u8>);
 
     #[derive(Debug, Clone, Serialize, Deserialize)]
     pub struct RotationStateRecord {
@@ -484,10 +490,8 @@ pub mod bootstrap {
     ) -> Result<RotationStateRecord, Box<dyn std::error::Error>> {
         let identity_fingerprint = fingerprint_full(cert_pem)?;
         let issued_at_utc = chrono::Utc::now();
-        let window = server::authorization::compute_rotation_window(
-            issued_at_utc,
-            &identity_fingerprint,
-        );
+        let window =
+            server::authorization::compute_rotation_window(issued_at_utc, &identity_fingerprint);
 
         let continuity_proof = previous_identity_fingerprint
             .as_ref()
@@ -525,7 +529,7 @@ pub mod bootstrap {
     /// Ok(None) if not in overlap window or no previous materials exist.
     pub fn check_overlap_window(
         config: &server::ServerTlsConfig,
-    ) -> Result<Option<(Vec<u8>, Vec<u8>)>, Box<dyn std::error::Error>> {
+    ) -> Result<Option<OverlapWindowMaterials>, Box<dyn std::error::Error>> {
         let state = match load_rotation_state(&config.rotation_state_path())? {
             Some(s) => s,
             None => return Ok(None),
@@ -630,11 +634,13 @@ pub mod bootstrap {
 
         // Generate a simple self-signed certificate
         let subject_alt_names = vec!["localhost".to_string(), "127.0.0.1".to_string()];
-        
+
         let mut params = CertificateParams::new(subject_alt_names);
         params.distinguished_name = DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, subject_cn);
-        
+        params
+            .distinguished_name
+            .push(DnType::CommonName, subject_cn);
+
         // Set validity period
         let not_before = time::OffsetDateTime::now_utc();
         let not_after = not_before + time::Duration::days(days_valid as i64);
@@ -668,8 +674,13 @@ pub mod bootstrap {
             let parent = target_path.parent().unwrap_or_else(|| Path::new("."));
 
             let now = chrono::Utc::now().timestamp_millis();
-            let backup_name = if ext.len() > 0 {
-                format!("{}.{}.{}", stem.to_string_lossy(), now, ext.to_string_lossy())
+            let backup_name = if !ext.is_empty() {
+                format!(
+                    "{}.{}.{}",
+                    stem.to_string_lossy(),
+                    now,
+                    ext.to_string_lossy()
+                )
             } else {
                 format!("{}.{}", stem.to_string_lossy(), now)
             };
@@ -684,7 +695,9 @@ pub mod bootstrap {
         // Write to temporary file (unique name prevents concurrent-write corruption)
         let temp_path = {
             let mut path = target_path.to_path_buf();
-            let file_name = path.file_name().ok_or("Invalid file name")?
+            let file_name = path
+                .file_name()
+                .ok_or("Invalid file name")?
                 .to_string_lossy()
                 .to_string();
             let unique_suffix = uuid::Uuid::new_v4().as_simple().to_string();
@@ -720,10 +733,7 @@ pub mod bootstrap {
             .map(|e| e.to_string_lossy().to_string());
 
         let prefix = format!("{}.", stem);
-        let suffix = ext
-            .as_ref()
-            .map(|e| format!(".{}", e))
-            .unwrap_or_default();
+        let suffix = ext.as_ref().map(|e| format!(".{}", e)).unwrap_or_default();
 
         let mut backups: Vec<(i64, PathBuf)> = Vec::new();
 
@@ -766,7 +776,7 @@ pub mod bootstrap {
             backups.push((embedded_ts, path));
         }
 
-        backups.sort_by(|a, b| b.0.cmp(&a.0));
+        backups.sort_by_key(|b| std::cmp::Reverse(b.0));
 
         for (_, path) in backups.into_iter().skip(keep_latest) {
             let _ = fs::remove_file(path);
@@ -780,8 +790,8 @@ pub mod bootstrap {
         let mut hasher = Sha256::new();
         hasher.update(cert_pem);
         let digest = hasher.finalize();
-        let base64_digest = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode(digest.as_slice());
+        let base64_digest =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_slice());
         // Return first 12 chars for short fingerprint
         Ok(base64_digest.chars().take(12).collect())
     }
@@ -846,7 +856,8 @@ pub mod bootstrap {
         }
 
         // Generate new certificate
-        let (cert_pem, key_pem) = generate_self_signed_cert("rocolatey-server", CERT_VALIDITY_DAYS)?;
+        let (cert_pem, key_pem) =
+            generate_self_signed_cert("rocolatey-server", CERT_VALIDITY_DAYS)?;
 
         // Write cert and key atomically
         write_atomic_with_backup(&config.cert_path, &cert_pem)?;
@@ -877,12 +888,14 @@ pub mod bootstrap {
             let _ = write_atomic_with_backup(&config.prev_key_path(), &prev_key);
         }
 
-        let (cert_pem, key_pem) = generate_self_signed_cert("rocolatey-server", CERT_VALIDITY_DAYS)?;
+        let (cert_pem, key_pem) =
+            generate_self_signed_cert("rocolatey-server", CERT_VALIDITY_DAYS)?;
 
         let cert_backup = write_atomic_with_backup(&config.cert_path, &cert_pem)?;
         let key_backup = write_atomic_with_backup(&config.key_path, &key_pem)?;
 
-        let record = write_rotation_state(&config.rotation_state_path(), &cert_pem, previous_identity)?;
+        let record =
+            write_rotation_state(&config.rotation_state_path(), &cert_pem, previous_identity)?;
 
         if let (Some(old_fp), Some(proof)) = (
             record.previous_identity_fingerprint.clone(),
@@ -906,7 +919,7 @@ pub mod bootstrap {
     /// Get server TLS diagnostics for setup and troubleshooting
     pub fn get_server_diagnostics() -> server::ServerTlsDiagnostics {
         let config = server::ServerTlsConfig::default();
-        
+
         let cert_exists = config.cert_exists();
         let key_exists = config.key_exists();
         let authorized_keys_exist = config.authorized_keys_exist();
@@ -948,7 +961,6 @@ pub mod bootstrap {
         Ok(parsed.fingerprints.len())
     }
 }
-
 
 pub fn set_ssl_enabled(enable_ssl: bool) {
     ROCO_REQUIRE_SSL.store(enable_ssl, Ordering::Relaxed);
@@ -1146,15 +1158,16 @@ mod tests {
 
     fn backup_files_for(target_path: &std::path::Path) -> Vec<std::path::PathBuf> {
         let parent = target_path.parent().unwrap();
-        let stem = target_path.file_stem().unwrap().to_string_lossy().to_string();
+        let stem = target_path
+            .file_stem()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         let ext = target_path
             .extension()
             .map(|e| e.to_string_lossy().to_string());
         let prefix = format!("{}.", stem);
-        let suffix = ext
-            .as_ref()
-            .map(|e| format!(".{}", e))
-            .unwrap_or_default();
+        let suffix = ext.as_ref().map(|e| format!(".{}", e)).unwrap_or_default();
 
         let mut out = Vec::new();
         for entry in std::fs::read_dir(parent).unwrap() {
@@ -1188,35 +1201,36 @@ mod tests {
 
     #[test]
     fn test_generated_certificate_validity_period() {
-        let (cert_pem, _key_pem) = generate_self_signed_cert("test-cert", 360)
-            .expect("Failed to generate certificate");
+        let (cert_pem, _key_pem) =
+            generate_self_signed_cert("test-cert", 360).expect("Failed to generate certificate");
 
         // Verify we got cert
         assert!(!cert_pem.is_empty(), "Certificate PEM should not be empty");
 
         // Parse the certificate and verify validity period
-        let (_, pem) = x509_parser::pem::parse_x509_pem(&cert_pem)
-            .expect("Failed to parse certificate PEM");
+        let (_, pem) =
+            x509_parser::pem::parse_x509_pem(&cert_pem).expect("Failed to parse certificate PEM");
         let (_, cert) = x509_parser::parse_x509_certificate(&pem.contents)
             .expect("Failed to parse x509 certificate");
 
         let not_before_ts = cert.validity().not_before.timestamp();
         let not_after_ts = cert.validity().not_after.timestamp();
-        
+
         // Calculate the difference in days
         let diff_seconds = not_after_ts - not_before_ts;
         let diff_days = diff_seconds / 86400; // seconds per day
-        
+
         // Verify the validity period is 360 days (allowing some tolerance for clock skew)
-        assert_eq!(diff_days, 360, "Certificate validity period should be exactly 360 days");
+        assert_eq!(
+            diff_days, 360,
+            "Certificate validity period should be exactly 360 days"
+        );
     }
 
     #[test]
     fn write_atomic_with_backup_prunes_to_last_three() {
-        let temp_root = std::env::temp_dir().join(format!(
-            "roco-backup-prune-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_root =
+            std::env::temp_dir().join(format!("roco-backup-prune-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_root).unwrap();
         let target = temp_root.join("state.json");
 

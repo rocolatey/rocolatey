@@ -33,14 +33,8 @@ pub struct QueryResultPackage {
 }
 
 fn get_resource<'f>(feed: &'f Feed, resource_type: &str) -> Option<Vec<&'f NuGetResource>> {
-    if feed.service_index.is_none() {
-        return None;
-    }
-    let idx = feed.service_index.as_ref().unwrap();
-    if idx.resources.is_none() {
-        return None;
-    }
-    let res = idx.resources.as_ref().unwrap();
+    let idx = feed.service_index.as_ref()?;
+    let res = idx.resources.as_ref()?;
     Some(
         res.iter()
             .filter(|e| e.resource_type == resource_type)
@@ -124,7 +118,7 @@ pub(crate) async fn get_remote_packages(
 }
 
 pub(crate) async fn find_remote_packages(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     feed: &Feed,
     prerelease: bool,
     skip: u32,
@@ -210,26 +204,20 @@ pub(crate) async fn find_remote_packages(
         .into())
 }
 
-pub fn extract_packages(pkgs_res: &mut Vec<Package>, resp: &String) {
+pub fn extract_packages(pkgs_res: &mut Vec<Package>, resp: &str) {
     let query_result: QueryResult = serde_json::from_str(resp).unwrap();
-    match query_result.data {
-        Some(pkgs) => {
-            pkgs.iter().for_each(|p| {
-                pkgs_res.push(Package {
-                    id: p.id.clone(),
-                    version: p.version.clone(),
-                    pinned: false,
-                    dependencies: None,
-                })
-            });
-        }
-        None => {}
+    if let Some(pkgs) = query_result.data {
+        pkgs.iter().for_each(|p| {
+            pkgs_res.push(Package {
+                id: p.id.clone(),
+                version: p.version.clone(),
+                pinned: false,
+                dependencies: None,
+            })
+        });
     };
 }
 
 pub fn read_service_index(index_json: serde_json::Value) -> Option<NuGetV3Index> {
-    match serde_json::from_value(index_json) {
-        Ok(val) => Some(val),
-        Err(_) => None,
-    }
+    serde_json::from_value(index_json).ok()
 }

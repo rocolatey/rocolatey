@@ -43,7 +43,7 @@ async fn receive_package_delta(
         ),
     };
 
-    let client = build_reqwest(&feed);
+    let client = build_reqwest(feed);
     let resp = client.get(&rs).send().await;
     let query_res = resp.unwrap().text().await.unwrap();
     let c = query_res.matches("</entry>").count();
@@ -68,7 +68,7 @@ pub(crate) async fn get_remote_packages(
     // NOTE: some feeds may have pagination (such as choco community repo)
     // determine number of packages returned by single request and use it as batch size for this repo from now on
     let (max_batch_size, _) = if total_pkgs == 1 {
-        (1 as u32, "".to_string())
+        (1_u32, "".to_string())
     } else {
         receive_package_delta(feed, 0, 0, prerelease).await
     };
@@ -92,7 +92,7 @@ pub(crate) async fn get_remote_packages(
 }
 
 pub(crate) async fn find_remote_packages(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     feed: &Feed,
     prerelease: bool,
     skip: u32,
@@ -164,18 +164,16 @@ pub(crate) fn get_packages_from_odata(odata_xml: &str) -> Vec<Package> {
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(ref e)) => match e.name().as_ref() {
                 b"entry" => state = ODataParserState::InEntry,
-                b"title" => match state {
-                    ODataParserState::InEntry => {
+                b"title" => {
+                    if let ODataParserState::InEntry = state {
                         state = ODataParserState::InEntryId;
                     }
-                    _ => {}
-                },
-                b"d:Version" => match state {
-                    ODataParserState::InEntry => {
+                }
+                b"d:Version" => {
+                    if let ODataParserState::InEntry = state {
                         state = ODataParserState::InEntryVersion;
                     }
-                    _ => {}
-                },
+                }
                 _ => {}
             },
             Ok(Event::Text(e)) => match state {
@@ -201,18 +199,16 @@ pub(crate) fn get_packages_from_odata(odata_xml: &str) -> Vec<Package> {
                     });
                     state = ODataParserState::LookingForEntry;
                 }
-                b"title" => match state {
-                    ODataParserState::InEntryId => {
+                b"title" => {
+                    if let ODataParserState::InEntryId = state {
                         state = ODataParserState::InEntry;
                     }
-                    _ => {}
-                },
-                b"d:Version" => match state {
-                    ODataParserState::InEntryVersion => {
+                }
+                b"d:Version" => {
+                    if let ODataParserState::InEntryVersion = state {
                         state = ODataParserState::InEntry;
                     }
-                    _ => {}
-                },
+                }
                 _ => {}
             },
             Ok(Event::Eof) => break,

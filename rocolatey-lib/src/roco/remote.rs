@@ -33,11 +33,7 @@ impl Feed {
                 if resp.status().is_success() {
                     let content = resp.text().await.unwrap();
                     let v: Result<serde_json::Value, _> = serde_json::from_str(&content);
-                    if v.is_ok() {
-                        Some(v.unwrap())
-                    } else {
-                        None
-                    }
+                    v.ok()
                 } else {
                     None
                 }
@@ -45,10 +41,10 @@ impl Feed {
             false => None,
         };
 
-        if service_index.is_some() {
+        if let Some(idx) = service_index {
             println_verbose(&format!("feed {} looks like NuGet V3", self.name));
             self.feed_type = FeedType::NuGetV3;
-            self.service_index = nuget3::read_service_index(service_index.unwrap());
+            self.service_index = nuget3::read_service_index(idx);
         } else {
             println_verbose(&format!("feed {} is most likely NuGet V2", self.name));
             self.feed_type = FeedType::NuGetV2;
@@ -61,19 +57,16 @@ impl Feed {
 
 pub(crate) fn build_reqwest(feed: &Feed) -> reqwest::Client {
     let mut builder: reqwest::ClientBuilder = reqwest::Client::builder();
-    if feed.proxy.is_some() {
-        let proxy_settings = feed.proxy.as_ref().unwrap();
+    if let Some(proxy_settings) = feed.proxy.as_ref() {
         let mut proxy = reqwest::Proxy::all(&proxy_settings.url).unwrap();
-        if proxy_settings.credential.is_some() {
-            let credential = proxy_settings.credential.as_ref().unwrap();
+        if let Some(credential) = proxy_settings.credential.as_ref() {
             proxy = proxy.basic_auth(&credential.user, &credential.pass);
         }
         builder = builder.proxy(proxy);
     }
     let mut headers = reqwest::header::HeaderMap::new();
 
-    if feed.credential.is_some() {
-        let cred = feed.credential.as_ref().unwrap();
+    if let Some(cred) = feed.credential.as_ref() {
         let cred = http_auth_basic::Credentials::new(&cred.user, &cred.pass);
         headers.insert(
             reqwest::header::AUTHORIZATION,
@@ -92,10 +85,7 @@ pub(crate) fn build_reqwest(feed: &Feed) -> reqwest::Client {
 async fn get_feeds() -> Vec<Feed> {
     let inner = async move {
         let remote_feeds = get_choco_sources().expect("failed to get choco feeds");
-        let remote_feeds: Vec<Feed> = remote_feeds
-            .into_iter()
-            .filter(|f| f.disabled == false)
-            .collect();
+        let remote_feeds: Vec<Feed> = remote_feeds.into_iter().filter(|f| !f.disabled).collect();
 
         println_verbose(&format!(
             "ssl checks are {}",
@@ -134,7 +124,7 @@ async fn get_feeds() -> Vec<Feed> {
 }
 
 async fn get_latest_remote_packages_on_feed(
-    pkgs: &Vec<Package>,
+    pkgs: &[Package],
     feed: &Feed,
     prerelease: bool,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
@@ -178,7 +168,7 @@ async fn get_latest_remote_packages_on_feed(
 }
 
 async fn find_latest_remote_packages_on_feed(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     feed: &Feed,
     prerelease: bool,
     pagination: Option<(u32, u32)>,
@@ -221,20 +211,20 @@ async fn find_latest_remote_packages_on_feed(
 }
 
 pub async fn get_latest_remote_packages(
-    pkgs: &Vec<Package>,
+    pkgs: &[Package],
     limit_output: bool,
-    feeds: &Vec<Feed>,
+    feeds: &[Feed],
     prerelease: bool,
 ) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
     let mut remote_pkgs: HashMap<String, Package> = HashMap::new();
 
     let num_threads = num_cpus::get();
     let num_parts = std::cmp::max(2, std::cmp::min(num_threads, num_threads / feeds.len()));
-    let chunk_size = (pkgs.len() + num_parts - 1) / num_parts;
+    let chunk_size = pkgs.len().div_ceil(num_parts);
 
     let inner = async move {
         let mut tasks = vec![];
-        let feeds = feeds.clone();
+        let feeds = feeds.to_vec();
 
         for f in feeds {
             for chunk in pkgs.chunks(chunk_size) {
@@ -279,9 +269,9 @@ pub async fn get_latest_remote_packages(
 }
 
 pub async fn find_latest_remote_packages(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     limit_output: bool,
-    feeds: &Vec<Feed>,
+    feeds: &[Feed],
     prerelease: bool,
 ) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
     find_latest_remote_packages_impl(search_terms, limit_output, feeds, prerelease, None).await
@@ -292,9 +282,9 @@ pub async fn find_latest_remote_packages(
 /// Unlike [`find_latest_remote_packages`], search terms are not split across
 /// parallel requests, because `skip`/`take` apply to the whole query on a feed.
 pub async fn find_latest_remote_packages_paged(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     limit_output: bool,
-    feeds: &Vec<Feed>,
+    feeds: &[Feed],
     prerelease: bool,
     skip: u32,
     take: u32,
@@ -310,9 +300,9 @@ pub async fn find_latest_remote_packages_paged(
 }
 
 async fn find_latest_remote_packages_impl(
-    search_terms: &Vec<String>,
+    search_terms: &[String],
     limit_output: bool,
-    feeds: &Vec<Feed>,
+    feeds: &[Feed],
     prerelease: bool,
     pagination: Option<(u32, u32)>,
 ) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
@@ -320,14 +310,14 @@ async fn find_latest_remote_packages_impl(
 
     let inner = async move {
         let mut tasks = vec![];
-        let feeds = feeds.clone();
+        let feeds = feeds.to_vec();
 
         let chunks: Vec<Vec<String>> = if pagination.is_some() {
-            vec![search_terms.clone()]
+            vec![search_terms.to_vec()]
         } else {
             let num_threads = num_cpus::get();
             let num_parts = std::cmp::max(2, std::cmp::min(num_threads, num_threads / feeds.len()));
-            let chunk_size = (search_terms.len() + num_parts - 1) / num_parts;
+            let chunk_size = search_terms.len().div_ceil(num_parts);
             search_terms
                 .chunks(chunk_size)
                 .map(|chunk| chunk.to_vec())
@@ -451,7 +441,7 @@ pub async fn get_outdated_packages(
         };
     }
 
-    oi.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    oi.sort_by_key(|a| a.id.to_lowercase());
 
     (warning_count, oi)
 }
@@ -504,25 +494,26 @@ pub async fn get_outdated_packages_text(
         ));
         if warning_count > 0 {
             res.push_str(&format!(" {} package(s) had warnings.\n", warning_count));
-            res.push_str(&format!("Warnings:\n"));
+            res.push_str("Warnings:\n");
             res.push_str(&warnings);
         }
     }
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn invoke_package_bulk_request(
     pkgs: &[Package],
 
     feed: &Feed,
-    query_string_base: &String,
+    query_string_base: &str,
 
     max_batch_size: u32,
     pkg_query_fmt: fn(pkg: &Package) -> String,
-    query_str_delim: &String,
-    query_str_end: &String,
+    query_str_delim: &str,
+    query_str_end: &str,
 
-    batch_res_processor: fn(pkgs: &mut Vec<Package>, batch_res: &String),
+    batch_res_processor: fn(pkgs: &mut Vec<Package>, batch_res: &str),
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
     let mut pkgs_res: Vec<Package> = Vec::new();
 
@@ -537,7 +528,7 @@ pub(crate) async fn invoke_package_bulk_request(
             Err("failed to execute bulk query, communication failed.")?
         }
 
-        let mut query_string = format!("{}", query_string_base);
+        let mut query_string = query_string_base.to_string();
         let mut batch_size = 0;
         let last_query_package_idx = curr_pkg_idx;
 
@@ -554,14 +545,14 @@ pub(crate) async fn invoke_package_bulk_request(
                 || curr_pkg_idx == pkgs.len()
                 || batch_size >= max_batch_size
             {
-                query_string.push_str(&query_str_end);
+                query_string.push_str(query_str_end);
                 break;
             }
-            query_string.push_str(&query_str_delim);
+            query_string.push_str(query_str_delim);
         }
 
         println_verbose(&format!(" -> GET: {}", query_string));
-        let client = build_reqwest(&feed);
+        let client = build_reqwest(feed);
         let resp = client.get(&query_string).send().await?;
 
         if !resp.status().is_success() {
@@ -574,7 +565,7 @@ pub(crate) async fn invoke_package_bulk_request(
 
         // if we get a client err response - try reducing url length (first)
         if resp.status().is_client_error() {
-            max_url_len = max_url_len / 2;
+            max_url_len /= 2;
             println_verbose(&format!("  reduced max url length: {}", max_url_len));
             curr_pkg_idx = last_query_package_idx;
             continue;

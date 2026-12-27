@@ -8,7 +8,10 @@ pub fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
 
     anstream::eprintln!(
         "Server deny on {}: code={:?} request_id={} message={}",
-        endpoint, deny.code, deny.request_id, deny.message
+        endpoint,
+        deny.code,
+        deny.request_id,
+        deny.message
     );
 
     if let Some(hint) = deny.enrollment_hint {

@@ -1,48 +1,29 @@
 fn my_semver_get_v_part(v: &str) -> i32 {
-    let v_parts: Vec<&str> = v.split("-").collect();
-    match v_parts.get(0) {
-        Some(v) => v.parse::<i32>().unwrap_or(0),
-        None => 0,
-    }
+    let first = v.split('-').next().unwrap_or("0");
+    first.parse::<i32>().unwrap_or(0)
 }
 
 fn my_semver_is_newer(a: &str, b: &str) -> bool {
-    let a_parts: Vec<&str> = a.split(".").collect();
-    let b_parts: Vec<&str> = b.split(".").collect();
+    let a_parts: Vec<&str> = a.split('.').collect();
+    let b_parts: Vec<&str> = b.split('.').collect();
 
     for (i, v_a) in a_parts.iter().enumerate() {
-        let v_b = if b_parts.len() <= i {
-            "0"
-        } else {
-             b_parts.get(i).unwrap()
-        };
-        let n_a = v_a.parse::<i32>();
-        let n_b = v_b.parse::<i32>();
-        if n_a.is_ok() && n_b.is_err() {
-            // a is digit, b is something else
-            return n_a.unwrap() >= my_semver_get_v_part(v_b);
-        }
-        if n_a.is_err() && n_b.is_ok() {
-            // a is not a digit, but b is
-            return my_semver_get_v_part(v_a) > n_b.unwrap();
-        }
-        if n_a.is_ok() && n_b.is_ok() {
-            let n_a = n_a.unwrap();
-            let n_b = n_b.unwrap();
-            if n_a > n_b {
-                return true;
+        let v_b = b_parts.get(i).unwrap_or(&"0");
+        match (v_a.parse::<i32>(), v_b.parse::<i32>()) {
+            (Ok(n_a), Ok(n_b)) => {
+                if n_a > n_b {
+                    return true;
+                }
+                if n_b > n_a {
+                    return false;
+                }
             }
-            if n_b > n_a {
-                return false;
-            }
-            continue;
-        }
-        if n_a.is_err() && n_b.is_err() {
-            // string compare
-            return v_a > b_parts.get(i).unwrap();
+            (Ok(n_a), Err(_)) => return n_a >= my_semver_get_v_part(v_b),
+            (Err(_), Ok(n_b)) => return my_semver_get_v_part(v_a) > n_b,
+            (Err(_), Err(_)) => return v_a > v_b,
         }
     }
-    return false;
+    false
 }
 
 pub fn is_newer(a: &str, b: &str) -> bool {

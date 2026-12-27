@@ -1,14 +1,11 @@
 use rocolatey_lib::roco::nuget3;
-use rocolatey_lib::roco::{Feed, FeedType, Package};
 use serde_json::json;
 
 #[tokio::test]
 async fn test_nuget3_extract_packages() {
-    let resp = r#"{\"data\":[{\"id\":\"testpkg\",\"version\":\"1.2.3\"}]}"#;
-    // Fix: use a valid JSON string (no escaping)
-    let resp = "{\"data\":[{\"id\":\"testpkg\",\"version\":\"1.2.3\"}]}".replace("\\\"", "\"");
+    let resp = r#"{"data":[{"id":"testpkg","version":"1.2.3"}]}"#;
     let mut pkgs = Vec::new();
-    nuget3::extract_packages(&mut pkgs, &resp);
+    nuget3::extract_packages(&mut pkgs, resp);
     assert_eq!(pkgs.len(), 1);
     assert_eq!(pkgs[0].id, "testpkg");
     assert_eq!(pkgs[0].version, "1.2.3");

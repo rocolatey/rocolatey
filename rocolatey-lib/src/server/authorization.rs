@@ -6,9 +6,7 @@ use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{
-    RocoServerDenyCode, RocoServerDenyResponse, ROCO_SERVER_SCHEMA_VERSION,
-};
+use super::{RocoServerDenyCode, RocoServerDenyResponse, ROCO_SERVER_SCHEMA_VERSION};
 
 pub const ROTATION_CADENCE_DAYS: i64 = 90;
 pub const OVERLAP_WINDOW_DAYS: i64 = 30;
@@ -90,8 +88,7 @@ pub fn parse_authorized_keys_with_warnings(content: &str) -> AuthorizedKeysParse
         {
             warnings.push(AuthorizedKeysWarning {
                 line_number,
-                message: "invalid fingerprint: only base64url characters are allowed"
-                    .to_string(),
+                message: "invalid fingerprint: only base64url characters are allowed".to_string(),
             });
             continue;
         }
@@ -154,9 +151,7 @@ pub fn load_authorized_keys_with_warnings(
     Ok(parse_authorized_keys_with_warnings(&content))
 }
 
-pub fn load_authorized_keys_strict(
-    path: &Path,
-) -> Result<Vec<String>, Box<dyn std::error::Error>> {
+pub fn load_authorized_keys_strict(path: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let content = std::fs::read_to_string(path)?;
     parse_authorized_keys_strict(&content)
         .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg).into())
@@ -194,7 +189,8 @@ pub fn compute_rotation_window(
     deterministic_seed: &str,
 ) -> RotationWindow {
     let jitter_seconds = deterministic_rotation_jitter_seconds(deterministic_seed);
-    let rotate_after = issued_at + Duration::days(ROTATION_CADENCE_DAYS) + Duration::seconds(jitter_seconds);
+    let rotate_after =
+        issued_at + Duration::days(ROTATION_CADENCE_DAYS) + Duration::seconds(jitter_seconds);
     let overlap_until = rotate_after + Duration::days(OVERLAP_WINDOW_DAYS);
 
     RotationWindow {
@@ -372,8 +368,8 @@ pub fn build_deny_response(
     cert_fingerprint: Option<&str>,
     enrollment_hint: Option<String>,
 ) -> RocoServerDenyResponse {
-    let short_fingerprint = cert_fingerprint.map(|fp| short_fingerprint(fp));
-    
+    let short_fingerprint = cert_fingerprint.map(short_fingerprint);
+
     RocoServerDenyResponse {
         schema_version: ROCO_SERVER_SCHEMA_VERSION,
         request_id,
@@ -456,7 +452,6 @@ pub fn check_authorization_with_keys(
 
     Ok(None) // Client is authorized
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -542,8 +537,12 @@ xyz789uvw456rst123opq012mno345pqr
     fn emergency_override_requires_exact_fingerprint_match() {
         let _guard = OVERRIDE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var(EMERGENCY_TRUST_OVERRIDE_ENV, "override-fingerprint");
-        assert!(configured_emergency_override_matches("override-fingerprint"));
-        assert!(!configured_emergency_override_matches("different-fingerprint"));
+        assert!(configured_emergency_override_matches(
+            "override-fingerprint"
+        ));
+        assert!(!configured_emergency_override_matches(
+            "different-fingerprint"
+        ));
         std::env::remove_var(EMERGENCY_TRUST_OVERRIDE_ENV);
     }
 
@@ -558,13 +557,8 @@ xyz789uvw456rst123opq012mno345pqr
 
         std::env::set_var(EMERGENCY_TRUST_OVERRIDE_ENV, "override-fingerprint");
 
-        let first = consume_emergency_override(
-            &path,
-            "override-fingerprint",
-            "req-1",
-            now,
-        )
-        .unwrap();
+        let first =
+            consume_emergency_override(&path, "override-fingerprint", "req-1", now).unwrap();
         let second = consume_emergency_override(
             &path,
             "override-fingerprint",
@@ -621,7 +615,9 @@ mod phase7_tests {
         use rcgen::{Certificate, CertificateParams, DistinguishedName, DnType};
         let mut params = CertificateParams::new(vec!["localhost".to_string()]);
         params.distinguished_name = DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, "roco-test");
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "roco-test");
         let not_before = time::OffsetDateTime::now_utc() - time::Duration::days(1);
         let not_after = not_before + time::Duration::days(days_valid + 1);
         params.not_before = not_before;
@@ -638,7 +634,9 @@ mod phase7_tests {
         use rcgen::{Certificate, CertificateParams, DistinguishedName, DnType};
         let mut params = CertificateParams::new(vec!["localhost".to_string()]);
         params.distinguished_name = DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, "roco-expired");
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "roco-expired");
         let not_before = time::OffsetDateTime::now_utc() - time::Duration::days(days_ago + 5);
         let not_after = not_before + time::Duration::days(4); // expired days_ago days ago
         params.not_before = not_before;
@@ -655,9 +653,10 @@ mod phase7_tests {
         use rcgen::{Certificate, CertificateParams, DistinguishedName, DnType};
         let mut params = CertificateParams::new(vec!["localhost".to_string()]);
         params.distinguished_name = DistinguishedName::new();
-        params.distinguished_name.push(DnType::CommonName, "roco-future");
-        let not_before =
-            time::OffsetDateTime::now_utc() + time::Duration::hours(hours_in_future);
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "roco-future");
+        let not_before = time::OffsetDateTime::now_utc() + time::Duration::hours(hours_in_future);
         let not_after = not_before + time::Duration::days(90);
         params.not_before = not_before;
         params.not_after = not_after;
@@ -754,13 +753,8 @@ mod phase7_tests {
             RocoServerDenyCode::InternalAuthorizationError,
         ];
         for code in codes {
-            let r = build_deny_response(
-                "r".to_string(),
-                code.clone(),
-                "msg".to_string(),
-                None,
-                None,
-            );
+            let r =
+                build_deny_response("r".to_string(), code.clone(), "msg".to_string(), None, None);
             assert_eq!(r.code, code);
         }
     }
@@ -799,7 +793,7 @@ mod phase7_tests {
         for seed in &["s1", "s2", "s3", "long-seed-value", "12345"] {
             let j = deterministic_rotation_jitter_seconds(seed);
             assert!(
-                j >= -ROTATION_JITTER_MAX_SECONDS && j <= ROTATION_JITTER_MAX_SECONDS,
+                (-ROTATION_JITTER_MAX_SECONDS..=ROTATION_JITTER_MAX_SECONDS).contains(&j),
                 "jitter {} out of bounds for seed {}",
                 j,
                 seed

@@ -66,12 +66,10 @@ async fn cmd_add(matches: &clap::ArgMatches) {
     let version = matches.get_one::<String>("version");
 
     match pin::add_pin(pkg, version.map(String::as_str)) {
-        Ok(()) => {
-            match version {
-                Some(v) => anstream::println!("Pinned {} version {}.", pkg, v),
-                None => anstream::println!("Pinned {} (all versions).", pkg),
-            }
-        }
+        Ok(()) => match version {
+            Some(v) => anstream::println!("Pinned {} version {}.", pkg, v),
+            None => anstream::println!("Pinned {} (all versions).", pkg),
+        },
         Err(e) => {
             anstream::eprintln!("Failed to pin {}: {}", pkg, e);
             std::process::exit(1);
@@ -84,12 +82,10 @@ async fn cmd_remove(matches: &clap::ArgMatches) {
     let version = matches.get_one::<String>("version");
 
     match pin::remove_pin(pkg, version.map(String::as_str)) {
-        Ok(()) => {
-            match version {
-                Some(v) => anstream::println!("Removed pin for {} version {}.", pkg, v),
-                None => anstream::println!("Removed pin for {} (all versions).", pkg),
-            }
-        }
+        Ok(()) => match version {
+            Some(v) => anstream::println!("Removed pin for {} version {}.", pkg, v),
+            None => anstream::println!("Removed pin for {} (all versions).", pkg),
+        },
         Err(e) => {
             anstream::eprintln!("Failed to remove pin for {}: {}", pkg, e);
             std::process::exit(1);

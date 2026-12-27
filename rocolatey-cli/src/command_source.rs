@@ -35,7 +35,9 @@ async fn source_remote(limitoutput: bool, json: bool) {
             }
             match serde_json::from_str::<RocoServerFeedsResponse>(&s) {
                 Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/source/json") {
+                    if let Err(err) =
+                        validate_schema_version(response.schema_version, "/source/json")
+                    {
                         anstream::eprintln!("{}", err);
                         return;
                     }
@@ -170,7 +172,11 @@ mod tests {
     #[test]
     fn render_sources_normal_no_color() {
         let sources = vec![
-            make_feed("chocolatey", "https://community.chocolatey.org/api/v2/", false),
+            make_feed(
+                "chocolatey",
+                "https://community.chocolatey.org/api/v2/",
+                false,
+            ),
             make_feed("internal", "https://internal.example.com/", true),
         ];
         let out = render_sources_output(&sources, false, output_style::ColorMode::Never);
