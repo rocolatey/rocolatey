@@ -209,6 +209,12 @@ a Chocolatey package manager interface.")
           .action(ArgAction::SetTrue)
           .help("bootstrap local key exchange and enroll current account client fingerprint on this host")
         )
+        .arg(
+          Arg::new("bootstrap-server-setup")
+          .long("bootstrap-server-setup")
+          .action(ArgAction::SetTrue)
+          .help("install/register rocolatey-server as a Windows service (run from admin shell)")
+        )
         .arg(&common_arg_verbose)
     )
 }
@@ -290,5 +296,76 @@ mod tests {
         assert!(sub_matches.contains_id("limitoutput"));
         assert!(sub_matches.contains_id("verbose"));
         assert!(sub_matches.contains_id("ssl-validation-enabled"));
+    }
+
+    #[test]
+    fn test_json_and_limitoutput_flags_on_formatted_commands() {
+        for args in [
+            vec!["rocolatey", "list", "--json", "-r"],
+            vec!["rocolatey", "bad", "--json", "-r"],
+            vec!["rocolatey", "source", "--json", "-r"],
+            vec!["rocolatey", "outdated", "--json", "-r"],
+            vec!["rocolatey", "search", "firefox", "--json", "-r"],
+            vec!["rocolatey", "pin", "list", "--json", "-r"],
+        ] {
+            let matches = build_cli()
+                .try_get_matches_from(args.clone())
+                .unwrap_or_else(|e| panic!("failed to parse {:?}: {}", args, e));
+            let subcommand = matches.subcommand_name().unwrap();
+            let sub_matches = matches.subcommand_matches(subcommand).unwrap();
+            if subcommand == "pin" {
+                let pin_matches = sub_matches.subcommand_matches("list").unwrap();
+                assert!(pin_matches.get_flag("json-output"));
+                assert!(pin_matches.get_flag("limitoutput"));
+            } else {
+                assert!(sub_matches.get_flag("json-output"), "{:?}", args);
+                assert!(sub_matches.get_flag("limitoutput"), "{:?}", args);
+            }
+        }
+    }
+
+    #[test]
+    fn test_license_json_flag() {
+        let matches = build_cli()
+            .try_get_matches_from(vec!["rocolatey", "license", "--json"])
+            .unwrap();
+        assert!(matches
+            .subcommand_matches("license")
+            .unwrap()
+            .get_flag("json-output"));
+        assert!(build_cli()
+            .try_get_matches_from(vec!["rocolatey", "license", "-r"])
+            .is_err());
+    }
+
+    #[test]
+    fn test_limitoutput_flag_on_choco_commands() {
+        for args in [
+            vec!["rocolatey", "install", "firefox", "-r"],
+            vec!["rocolatey", "uninstall", "firefox", "-r"],
+            vec!["rocolatey", "upgrade", "-r"],
+        ] {
+            let matches = build_cli()
+                .try_get_matches_from(args.clone())
+                .unwrap_or_else(|e| panic!("failed to parse {:?}: {}", args, e));
+            let subcommand = matches.subcommand_name().unwrap();
+            assert!(matches
+                .subcommand_matches(subcommand)
+                .unwrap()
+                .get_flag("limitoutput"));
+            assert!(build_cli()
+                .try_get_matches_from(vec![args[0], args[1], args[2], "--json"])
+                .is_err());
+        }
+    }
+
+    #[test]
+    fn test_json_flag_rejected_on_pin_mutations() {
+        assert!(build_cli()
+            .try_get_matches_from(vec!["rocolatey", "pin", "add", "firefox", "--json"])
+            .is_err());
+        assert!(build_cli()
+            .try_get_matches_from(vec!["rocolatey", "pin", "remove", "firefox", "-r"])
+            .is_err());
     }
 }

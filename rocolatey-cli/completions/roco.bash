@@ -628,7 +628,7 @@ _roco() {
             return 0
             ;;
         roco__server)
-            opts="-v -h --setup-tls-help --gen-cert --force --bootstrap-local-trust --verbose --color --help"
+            opts="-v -h --setup-tls-help --gen-cert --force --bootstrap-local-trust --bootstrap-server-setup --verbose --color --help"
             if [[ ${cur} == -* || ${COMP_CWORD} -eq 2 ]] ; then
                 COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
                 return 0

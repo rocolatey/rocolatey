@@ -184,6 +184,7 @@ set edit:completion:arg-completer[roco] = {|@words|
             cand --gen-cert 'generate TLS certificates for client and server'
             cand --force 'regenerate certificates even if they exist (creates timestamped backups)'
             cand --bootstrap-local-trust 'bootstrap local key exchange and enroll current account client fingerprint on this host'
+            cand --bootstrap-server-setup 'install/register rocolatey-server as a Windows service (run from admin shell)'
             cand -v 'be verbose'
             cand --verbose 'be verbose'
             cand -h 'Print help'

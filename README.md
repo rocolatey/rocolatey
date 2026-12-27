@@ -108,17 +108,35 @@ Exposes a REST API for fetching Chocolatey package information from a host.
 
 Rocolatey-server listens on port `29295` by default (which is "ro" in hex). You can specify the address and port to listen on; use `-h` to display help.
 
+### Windows service setup (recommended)
+
+Place `roco.exe` and `rocolatey-server.exe` in the same directory, then run from an elevated (Administrator) shell:
+
+```pwsh
+roco server --bootstrap-server-setup
+```
+
+This creates/registers the `Rocolatey-Server` Windows service (`start=auto`) if needed, bootstraps local TLS trust/enrollment for the current account, and starts the service.
+
+Alternative: run `rocolatey-server/setup-server.ps1` (`-Action Install|Stop|Uninstall`).
+
+### Client/server trust setup
+
+- Same host (current account): `roco server --bootstrap-local-trust`
+- New remote client: `roco server --gen-cert` on client, enroll client fingerprint in server `authorized_keys`, copy server cert PEM to client `known_server_keys`.
+- Diagnostics: `roco server --setup-tls-help`
+
 It is possible to query the server directly:
 
 ```
-GET http://roco-server-a:29295/rocolatey/local
+GET https://roco-server-a:29295/rocolatey/local
 ```
 
 Or configure the `roco` client via environment variables to point at a server instance:
 
 ```pwsh
 $env:ROCO_SERVER_IP="172.42.10.101"
-$env:ROCO_SERVER_PORT="29295"
+$env:ROCO_SERVER_PORT="29295" # optional (default 29295)
 
 roco outdated # checks for outdated packages on 172.42.10.101
 ```

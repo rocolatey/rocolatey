@@ -206,6 +206,7 @@ Register-ArgumentCompleter -Native -CommandName 'roco' -ScriptBlock {
             [CompletionResult]::new('--gen-cert', '--gen-cert', [CompletionResultType]::ParameterName, 'generate TLS certificates for client and server')
             [CompletionResult]::new('--force', '--force', [CompletionResultType]::ParameterName, 'regenerate certificates even if they exist (creates timestamped backups)')
             [CompletionResult]::new('--bootstrap-local-trust', '--bootstrap-local-trust', [CompletionResultType]::ParameterName, 'bootstrap local key exchange and enroll current account client fingerprint on this host')
+            [CompletionResult]::new('--bootstrap-server-setup', '--bootstrap-server-setup', [CompletionResultType]::ParameterName, 'install/register rocolatey-server as a Windows service (run from admin shell)')
             [CompletionResult]::new('-v', '-v', [CompletionResultType]::ParameterName, 'be verbose')
             [CompletionResult]::new('--verbose', '--verbose', [CompletionResultType]::ParameterName, 'be verbose')
             [CompletionResult]::new('-h', '-h', [CompletionResultType]::ParameterName, 'Print help')

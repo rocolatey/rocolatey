@@ -238,6 +238,7 @@ _arguments "${_arguments_options[@]}" : \
 '--gen-cert[generate TLS certificates for client and server]' \
 '--force[regenerate certificates even if they exist (creates timestamped backups)]' \
 '--bootstrap-local-trust[bootstrap local key exchange and enroll current account client fingerprint on this host]' \
+'--bootstrap-server-setup[install/register rocolatey-server as a Windows service (run from admin shell)]' \
 '-v[be verbose]' \
 '--verbose[be verbose]' \
 '-h[Print help]' \
