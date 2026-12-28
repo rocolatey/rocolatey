@@ -6,8 +6,7 @@ use rocolatey_lib::server::RocoServerListRequest;
 use rocolatey_lib::server::RocoServerPackagesResponse;
 
 use crate::output_style;
-use crate::server_contract::validate_schema_version;
-use crate::server_deny::print_deny_if_present;
+use crate::remote_output::{fetch_and_render, RemoteMethod, RemoteRequest};
 
 pub async fn list(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -34,43 +33,25 @@ async fn list_remote(limitoutput: bool, json: bool, filter: &str) {
     })
     .expect("serialize list request");
 
-    let res =
-        rocolatey_lib::roco::roco_server::run_on_server_simple_post("/local/json", &request_body)
-            .await;
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/local/json", &s) {
-                return;
-            }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
-                Ok(response) => {
-                    if let Err(err) =
-                        validate_schema_version(response.schema_version, "/local/json")
-                    {
-                        anstream::eprintln!("{}", err);
-                        return;
-                    }
-                    let packages = response.data;
-                    let total_pkgs = response.total_count.unwrap_or(packages.len());
-                    let mode = if limitoutput {
-                        output_style::ColorMode::Never
-                    } else {
-                        output_style::current()
-                    };
-                    anstream::print!(
-                        "{}",
-                        render_list_output(&packages, total_pkgs, limitoutput, mode)
-                    );
-                }
-                Err(e) => anstream::eprintln!("Error parsing list response from server: {}", e),
-            }
-        }
-        None => anstream::eprintln!("Error fetching packages from server"),
-    }
+    fetch_and_render::<RocoServerPackagesResponse, _>(
+        RemoteRequest {
+            endpoint: "/local/json",
+            body: request_body,
+            method: RemoteMethod::Post,
+            json,
+            fetch_error: "Error fetching packages from server",
+            parse_error: "Error parsing list response from server",
+        },
+        |response| {
+            render_list_output(
+                &response.data,
+                response.total_count.unwrap_or(response.data.len()),
+                limitoutput,
+                output_style::mode_for_limitoutput(limitoutput),
+            )
+        },
+    )
+    .await;
 }
 
 async fn list_remote_deptree(limitoutput: bool, json: bool, filter: &str) {
@@ -79,56 +60,29 @@ async fn list_remote_deptree(limitoutput: bool, json: bool, filter: &str) {
     })
     .expect("serialize dependency-tree request");
 
-    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_post(
-        "/local/deptree/json",
-        &request_body,
+    fetch_and_render::<RocoServerDependencyTreeResponse, _>(
+        RemoteRequest {
+            endpoint: "/local/deptree/json",
+            body: request_body,
+            method: RemoteMethod::Post,
+            json,
+            fetch_error: "Error fetching dependency tree from server",
+            parse_error: "Error parsing dependency tree response from server",
+        },
+        |response| {
+            render_dependency_tree_nodes(
+                &response.data,
+                output_style::mode_for_limitoutput(limitoutput),
+            )
+        },
     )
     .await;
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/local/deptree/json", &s) {
-                return;
-            }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            let response = match serde_json::from_str::<RocoServerDependencyTreeResponse>(&s) {
-                Ok(response) => response,
-                Err(e) => {
-                    anstream::eprintln!(
-                        "Error parsing dependency tree response from server: {}",
-                        e
-                    );
-                    return;
-                }
-            };
-            if let Err(err) =
-                validate_schema_version(response.schema_version, "/local/deptree/json")
-            {
-                anstream::eprintln!("{}", err);
-                return;
-            }
-            let tree_text = dependency_tree_nodes_to_text(&response.data);
-            let mode = if limitoutput {
-                output_style::ColorMode::Never
-            } else {
-                output_style::current()
-            };
-            anstream::print!("{}", render_dependency_tree_output(&tree_text, mode));
-        }
-        None => anstream::eprintln!("Error fetching dependency tree from server"),
-    }
 }
 
 fn list_local(matches: &clap::ArgMatches, r: bool, json: bool, filter: &str) {
-    if matches.get_flag("deptree") {
-        let mode = if r {
-            output_style::ColorMode::Never
-        } else {
-            output_style::current()
-        };
+    let mode = output_style::mode_for_limitoutput(r);
 
+    if matches.get_flag("deptree") {
         let tree_text = get_dependency_tree_text(filter);
         anstream::print!("{}", render_dependency_tree_output(&tree_text, mode));
         return;
@@ -137,28 +91,11 @@ fn list_local(matches: &clap::ArgMatches, r: bool, json: bool, filter: &str) {
     let (packages, total_pkgs) = get_local_packages(filter).unwrap();
 
     if json {
-        match serde_json::to_string(&packages) {
-            Ok(s) => anstream::println!("{}", s),
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
+        output_style::print_json(&packages);
         return;
     }
 
-    let mode = if r {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
-
     anstream::print!("{}", render_list_output(&packages, total_pkgs, r, mode));
-}
-
-fn render_version_token(version: &str, mode: output_style::ColorMode) -> String {
-    if version.contains('-') {
-        output_style::version_prerelease(version, mode)
-    } else {
-        output_style::version_stable(version, mode)
-    }
 }
 
 fn render_dependency_tree_output(tree_text: &str, mode: output_style::ColorMode) -> String {
@@ -195,19 +132,30 @@ fn is_dependency_tree_root_line(line: &str) -> bool {
     !line.is_empty() && !line.starts_with(" |") && !line.starts_with("ERROR:")
 }
 
+fn styled_tree_row(
+    prefix: &str,
+    version: Option<&str>,
+    suffix: &str,
+    group_idx: usize,
+    mode: output_style::ColorMode,
+) -> String {
+    let mut out = output_style::dependency_group(prefix, group_idx, mode);
+    if let Some(version) = version {
+        out.push_str(&format!("({})", output_style::version_token(version, mode)));
+    }
+    if !suffix.is_empty() {
+        out.push_str(&output_style::dependency_group(suffix, group_idx, mode));
+    }
+    out
+}
+
 fn style_tree_line_with_version(
     line: &str,
     mode: output_style::ColorMode,
     group_idx: usize,
 ) -> String {
     if let Some((prefix, version, suffix)) = split_line_trailing_parenthesized_token(line) {
-        let version_token = render_version_token(version, mode);
-        return format!(
-            "{}({}){}",
-            output_style::dependency_group(prefix, group_idx, mode),
-            version_token,
-            output_style::dependency_group(suffix, group_idx, mode)
-        );
+        return styled_tree_row(prefix, Some(version), suffix, group_idx, mode);
     }
 
     output_style::dependency_group(line, group_idx, mode)
@@ -228,31 +176,42 @@ fn split_line_trailing_parenthesized_token(line: &str) -> Option<(&str, &str, &s
     Some((&line[..start], version, &line[end + 1..]))
 }
 
-fn dependency_tree_nodes_to_text(nodes: &[DependencyTreeNode]) -> String {
+fn render_dependency_tree_nodes(
+    nodes: &[DependencyTreeNode],
+    mode: output_style::ColorMode,
+) -> String {
     let mut out = String::new();
+    let mut group_idx: usize = 0;
 
     for node in nodes {
         if node.depth == 0 {
-            out.push_str(&format!("{} ({})\r\n", node.id, node.version));
+            group_idx = group_idx.saturating_add(1);
+            out.push_str(&styled_tree_row(
+                &format!("{} ", node.id),
+                Some(&node.version),
+                "",
+                group_idx,
+                mode,
+            ));
+            out.push_str("\r\n");
             continue;
         }
 
+        let prefix = format!("{}-{} ", " |".repeat(node.depth), node.id);
         let version = if node.version.is_empty() {
-            String::new()
+            None
         } else {
-            format!("({})", node.version)
+            Some(node.version.as_str())
         };
-        out.push_str(&format!(
-            "{}-{} {}\r\n",
-            " |".repeat(node.depth),
-            node.id,
-            version
-        ));
+        out.push_str(&styled_tree_row(&prefix, version, "", group_idx, mode));
+        out.push_str("\r\n");
+
         if node.missing {
-            out.push_str(&format!(
-                "ERROR: failed to locate {} among local packages\r\n",
-                node.id
+            out.push_str(&output_style::error(
+                &format!("ERROR: failed to locate {} among local packages", node.id),
+                mode,
             ));
+            out.push_str("\r\n");
         }
     }
 
@@ -265,27 +224,12 @@ fn render_list_output(
     limit_output: bool,
     mode: output_style::ColorMode,
 ) -> String {
-    let mut res = String::new();
-    let sep = if limit_output { "|" } else { " " };
-    let num_packages = packages.len();
-
-    for (i, p) in packages.iter().enumerate() {
-        let version_token = render_version_token(p.version(), mode);
-        let row = format!("{}{}{}", p.id(), sep, version_token);
-        res.push_str(&output_style::package(&row, mode));
-        if i < (num_packages - 1) {
-            res.push_str("\r\n");
-        }
-    }
-
-    if !limit_output {
-        res.push_str(&format!(
-            "\r\n{}",
-            output_style::info(&format!("{} packages installed.", total_pkgs), mode)
-        ));
-    }
-
-    res
+    output_style::render_package_rows(
+        packages,
+        limit_output,
+        mode,
+        Some(&format!("{} packages installed.", total_pkgs)),
+    )
 }
 
 #[cfg(test)]
@@ -372,7 +316,7 @@ mod tests {
     }
 
     #[test]
-    fn dependency_tree_nodes_round_trip_to_existing_renderer_input() {
+    fn render_dependency_tree_nodes_matches_text_renderer() {
         let nodes = vec![
             DependencyTreeNode {
                 id: "alpha".to_string(),
@@ -397,8 +341,10 @@ mod tests {
             },
         ];
 
-        let tree_text = dependency_tree_nodes_to_text(&nodes);
+        let tree_text = render_dependency_tree_nodes(&nodes, output_style::ColorMode::Never);
+        let expected = render_dependency_tree_output(&tree_text, output_style::ColorMode::Never);
 
+        assert_eq!(tree_text, expected);
         assert!(tree_text.contains("alpha (1.0.0)"));
         assert!(tree_text.contains(" |-beta (2.0.0)"));
         assert!(tree_text.contains("ERROR: failed to locate missing among local packages"));

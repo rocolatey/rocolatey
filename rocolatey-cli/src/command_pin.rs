@@ -2,36 +2,29 @@ use rocolatey_lib::roco::pin;
 
 use crate::output_style;
 
-pub async fn pin(matches: &clap::ArgMatches) {
+pub fn pin(matches: &clap::ArgMatches) {
     match matches.subcommand() {
-        Some(("list", sub_matches)) => cmd_list(sub_matches).await,
-        Some(("add", sub_matches)) => cmd_add(sub_matches).await,
-        Some(("remove", sub_matches)) => cmd_remove(sub_matches).await,
+        Some(("list", sub_matches)) => cmd_list(sub_matches),
+        Some(("add", sub_matches)) => cmd_add(sub_matches),
+        Some(("remove", sub_matches)) => cmd_remove(sub_matches),
         _ => {
             anstream::eprintln!("Unknown pin subcommand. Use 'roco pin --help'.");
         }
     }
 }
 
-async fn cmd_list(matches: &clap::ArgMatches) {
+fn cmd_list(matches: &clap::ArgMatches) {
     let r = matches.get_flag("limitoutput");
     let json = matches.get_flag("json-output");
 
     let pinned = pin::list_pins();
 
     if json {
-        match serde_json::to_string(&pinned) {
-            Ok(s) => anstream::println!("{}", s),
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
+        output_style::print_json(&pinned);
         return;
     }
 
-    let mode = if r {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
+    let mode = output_style::mode_for_limitoutput(r);
 
     if pinned.is_empty() {
         if !r {
@@ -61,7 +54,7 @@ async fn cmd_list(matches: &clap::ArgMatches) {
     }
 }
 
-async fn cmd_add(matches: &clap::ArgMatches) {
+fn cmd_add(matches: &clap::ArgMatches) {
     let pkg = matches.get_one::<String>("pkg").unwrap();
     let version = matches.get_one::<String>("version");
 
@@ -77,7 +70,7 @@ async fn cmd_add(matches: &clap::ArgMatches) {
     }
 }
 
-async fn cmd_remove(matches: &clap::ArgMatches) {
+fn cmd_remove(matches: &clap::ArgMatches) {
     let pkg = matches.get_one::<String>("pkg").unwrap();
     let version = matches.get_one::<String>("version");
 

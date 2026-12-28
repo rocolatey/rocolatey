@@ -1,11 +1,14 @@
+mod common;
+
+use common::*;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::OnceLock;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 const ODATA_FEED_XML: &[u8] = br#"<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata" xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices">
@@ -43,33 +46,8 @@ fn fake_feed_port() -> u16 {
     })
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).expect("create destination directory");
-    for entry in fs::read_dir(src).expect("read source directory") {
-        let entry = entry.expect("read directory entry");
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        if entry.metadata().expect("read directory metadata").is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else {
-            fs::copy(&src_path, &dst_path).expect("copy file");
-        }
-    }
-}
-
-fn prepare_choco_home(feed_url: &str) -> PathBuf {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time before epoch")
-        .as_nanos();
-    let home = std::env::temp_dir().join(format!(
-        "rocolatey-output-format-{}-{}",
-        std::process::id(),
-        unique
-    ));
-
-    copy_dir_recursive(&repo_root.join("test/fake_choco_home"), &home);
+fn prepare_choco_home(feed_url: &str) -> TempDirGuard {
+    let home = common::prepare_choco_home("output-format", Path::new(feed_url));
 
     let bad_pkg = home.join("lib-bad/badpkg");
     fs::create_dir_all(&bad_pkg).expect("create lib-bad package directory");
@@ -82,24 +60,6 @@ fn prepare_choco_home(feed_url: &str) -> PathBuf {
     let pin = home.join(".chocolatey/adobeair/.pin");
     fs::create_dir_all(pin.parent().expect("pin parent")).expect("create pin directory");
     fs::write(&pin, "").expect("create .pin marker");
-
-    let config_path = home.join("config/chocolatey.config");
-    let config = fs::read_to_string(&config_path).expect("read chocolatey.config");
-    let feed_url = feed_url.replace('&', "&amp;");
-    let config = config
-        .replace(
-            r#"<source id="chocolatey" value="https://chocolatey.org/api/v2" disabled="false""#,
-            r#"<source id="chocolatey" value="https://chocolatey.org/api/v2" disabled="true""#,
-        )
-        .replace(
-            r#"<source id="nuget.org" value="https://api.nuget.org/v3/index.json" disabled="false""#,
-            r#"<source id="nuget.org" value="https://api.nuget.org/v3/index.json" disabled="true""#,
-        )
-        .replace(
-            r#"<source id="local-dev" value="c:/local-pkgs" disabled="true""#,
-            &format!(r#"<source id="local-dev" value="{}" disabled="false""#, feed_url),
-        );
-    fs::write(&config_path, config).expect("write chocolatey.config");
 
     home
 }
@@ -114,37 +74,6 @@ fn run_roco(home: &Path, args: &[&str]) -> Output {
     // Force color on globally; -r and --json must still suppress ANSI escapes.
     cmd.arg("--color").arg("always").args(args);
     cmd.output().expect("run roco command")
-}
-
-fn has_ansi_escape(text: &str) -> bool {
-    text.contains('\x1b')
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("stdout must be valid UTF-8")
-}
-
-fn assert_ansi_free(output: &Output, label: &str) -> String {
-    assert!(
-        output.status.success(),
-        "{} failed: stderr={}",
-        label,
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let text = stdout(output);
-    assert!(
-        !has_ansi_escape(&text),
-        "{} must not contain ANSI escapes, got: {:?}",
-        label,
-        text
-    );
-    text
-}
-
-fn parse_json(output: &Output, label: &str) -> serde_json::Value {
-    let text = assert_ansi_free(output, label);
-    serde_json::from_str(&text)
-        .unwrap_or_else(|e| panic!("{} emitted invalid JSON ({}): {:?}", label, e, text))
 }
 
 #[test]

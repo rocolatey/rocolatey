@@ -602,17 +602,7 @@ fn new() -> State {
     };
     let local_feed = Feed {
         name: "local".into(),
-        url: "".into(),
-        credential: None,
-        proxy: None,
-        disabled: false,
-        feed_type: FeedType::Unknown,
-        service_index: None,
-        certificate: None,
-        bypass_proxy: false,
-        self_service: false,
-        admin_only: false,
-        priority: 0,
+        ..Feed::default()
     };
 
     let mut sources_with_local: Vec<Feed> = vec![local_feed];

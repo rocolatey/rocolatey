@@ -1,4 +1,5 @@
 use owo_colors::OwoColorize;
+use rocolatey_lib::roco::Package;
 use std::io::IsTerminal;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -59,6 +60,61 @@ pub fn init(mode: ColorMode) {
 /// Command handlers call this to respect the user's `--color` flag.
 pub fn current() -> ColorMode {
     ColorMode::from_repr(ACTIVE_MODE.load(Ordering::Acquire))
+}
+
+/// Automation (`-r` / `--limitoutput`) output is always uncolored.
+pub fn mode_for_limitoutput(limit_output: bool) -> ColorMode {
+    if limit_output {
+        ColorMode::Never
+    } else {
+        current()
+    }
+}
+
+/// Serialize `value` as JSON to stdout, reporting serialization failures.
+pub fn print_json<T: serde::Serialize>(value: &T) {
+    match serde_json::to_string(value) {
+        Ok(s) => anstream::println!("{}", s),
+        Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
+    }
+}
+
+/// Style a version token, distinguishing pre-release versions.
+pub fn version_token(version: &str, mode: ColorMode) -> String {
+    if version.contains('-') {
+        version_prerelease(version, mode)
+    } else {
+        version_stable(version, mode)
+    }
+}
+
+/// Render package rows in either interactive or `-r` pipe-delimited format,
+/// optionally followed by an informational footer line.
+pub fn render_package_rows(
+    packages: &[Package],
+    limit_output: bool,
+    mode: ColorMode,
+    footer: Option<&str>,
+) -> String {
+    let mut res = String::new();
+    let sep = if limit_output { "|" } else { " " };
+    let num_packages = packages.len();
+
+    for (i, p) in packages.iter().enumerate() {
+        let row = format!("{}{}{}", p.id(), sep, version_token(p.version(), mode));
+        res.push_str(&package(&row, mode));
+        if i + 1 < num_packages {
+            res.push_str("\r\n");
+        }
+    }
+
+    if !limit_output {
+        if let Some(footer) = footer {
+            res.push_str(&format!("\r\n{}", info(footer, mode)));
+        }
+    }
+
+    res
 }
 
 // ---------------------------------------------------------------------------

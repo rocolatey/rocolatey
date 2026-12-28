@@ -2,8 +2,7 @@ use rocolatey_lib::roco::{get_choco_sources, Feed};
 use rocolatey_lib::server::RocoServerFeedsResponse;
 
 use crate::output_style;
-use crate::server_contract::validate_schema_version;
-use crate::server_deny::print_deny_if_present;
+use crate::remote_output::{fetch_and_render, RemoteMethod, RemoteRequest};
 
 pub async fn source(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -21,61 +20,42 @@ pub async fn source(matches: &clap::ArgMatches) {
 
 async fn source_remote(limitoutput: bool, json: bool) {
     // Always fetch structured JSON from server; use the shared local renderer for output.
-    let res =
-        rocolatey_lib::roco::roco_server::run_on_server_simple_get("/source/json", "{}").await;
-
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/source/json", &s) {
-                return;
-            }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            match serde_json::from_str::<RocoServerFeedsResponse>(&s) {
-                Ok(response) => {
-                    if let Err(err) =
-                        validate_schema_version(response.schema_version, "/source/json")
-                    {
-                        anstream::eprintln!("{}", err);
-                        return;
-                    }
-                    let sources = response.data;
-                    let mode = if limitoutput {
-                        output_style::ColorMode::Never
-                    } else {
-                        output_style::current()
-                    };
-                    anstream::print!("{}", render_sources_output(&sources, limitoutput, mode));
-                }
-                Err(e) => anstream::eprintln!("Error parsing sources response from server: {}", e),
-            }
-        }
-        None => anstream::eprintln!("Error fetching sources from server"),
-    }
+    fetch_and_render::<RocoServerFeedsResponse, _>(
+        RemoteRequest {
+            endpoint: "/source/json",
+            body: "{}".to_string(),
+            method: RemoteMethod::Get,
+            json,
+            fetch_error: "Error fetching sources from server",
+            parse_error: "Error parsing sources response from server",
+        },
+        |response| {
+            render_sources_output(
+                &response.data,
+                limitoutput,
+                output_style::mode_for_limitoutput(limitoutput),
+            )
+        },
+    )
+    .await;
 }
 
 fn source_local(limitoutput: bool, json: bool) {
     let sources = get_choco_sources().unwrap();
 
     if json {
-        match serde_json::to_string(&sources) {
-            Ok(s) => {
-                anstream::println!("{}", s);
-            }
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
+        output_style::print_json(&sources);
         return;
     }
 
-    let mode = if limitoutput {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
-
-    anstream::print!("{}", render_sources_output(&sources, limitoutput, mode));
+    anstream::print!(
+        "{}",
+        render_sources_output(
+            &sources,
+            limitoutput,
+            output_style::mode_for_limitoutput(limitoutput)
+        )
+    );
 }
 
 fn c_bool(v: bool) -> &'static str {

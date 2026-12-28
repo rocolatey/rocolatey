@@ -3,8 +3,7 @@ use rocolatey_lib::server::RocoServerOutdatedRequest;
 use rocolatey_lib::server::RocoServerOutdatedResponse;
 
 use crate::output_style;
-use crate::server_contract::validate_schema_version;
-use crate::server_deny::print_deny_if_present;
+use crate::remote_output::{fetch_and_render, RemoteMethod, RemoteRequest};
 
 pub async fn outdated(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -45,47 +44,27 @@ async fn outdated_remote(
     .expect("serialize outdated request");
 
     // Always fetch structured JSON from server; use the same local renderer for output.
-    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_post(
-        "/outdated/json",
-        &request_body,
+    fetch_and_render::<RocoServerOutdatedResponse, _>(
+        RemoteRequest {
+            endpoint: "/outdated/json",
+            body: request_body,
+            method: RemoteMethod::Post,
+            json,
+            fetch_error: "Error fetching outdated packages from server",
+            parse_error: "Error parsing outdated response from server",
+        },
+        |response| {
+            let warning_count = response.data.iter().filter(|o| !o.exists_on_remote).count() as i32;
+            render_outdated_output(
+                warning_count,
+                &response.data,
+                r,
+                l,
+                output_style::mode_for_limitoutput(r),
+            )
+        },
     )
     .await;
-
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/outdated/json", &s) {
-                return;
-            }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            match serde_json::from_str::<RocoServerOutdatedResponse>(&s) {
-                Ok(response) => {
-                    if let Err(err) =
-                        validate_schema_version(response.schema_version, "/outdated/json")
-                    {
-                        anstream::eprintln!("{}", err);
-                        return;
-                    }
-                    let outdated_pkgs = response.data;
-                    let warning_count =
-                        outdated_pkgs.iter().filter(|o| !o.exists_on_remote).count() as i32;
-                    let mode = if r {
-                        output_style::ColorMode::Never
-                    } else {
-                        output_style::current()
-                    };
-                    anstream::print!(
-                        "{}",
-                        render_outdated_output(warning_count, &outdated_pkgs, r, l, mode)
-                    );
-                }
-                Err(e) => anstream::eprintln!("Error parsing outdated response from server: {}", e),
-            }
-        }
-        None => anstream::eprintln!("Error fetching outdated packages from server"),
-    }
 }
 
 async fn outdated_local(
@@ -97,31 +76,23 @@ async fn outdated_local(
     ignore_unfound: bool,
     pkg: &str,
 ) {
-    if json {
-        let (_, outdated_pkgs) =
-            get_outdated_packages(pkg, r, pre, ignore_pinned, ignore_unfound).await;
-
-        match serde_json::to_string(&outdated_pkgs) {
-            Ok(s) => {
-                anstream::println!("{}", s);
-            }
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
-        return;
-    }
-
     let (warning_count, outdated_pkgs) =
         get_outdated_packages(pkg, r, pre, ignore_pinned, ignore_unfound).await;
 
-    // Keep automation mode uncolored (`-r`) while enabling interactive color mode.
-    let mode = if r {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
+    if json {
+        output_style::print_json(&outdated_pkgs);
+        return;
+    }
+
     anstream::print!(
         "{}",
-        render_outdated_output(warning_count, &outdated_pkgs, r, l, mode)
+        render_outdated_output(
+            warning_count,
+            &outdated_pkgs,
+            r,
+            l,
+            output_style::mode_for_limitoutput(r)
+        )
     );
 }
 

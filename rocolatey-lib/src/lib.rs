@@ -804,65 +804,58 @@ pub mod bootstrap {
         Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_slice()))
     }
 
-    /// Bootstrap client TLS materials if they don't exist
-    pub fn bootstrap_client_tls(
-        config: &server::ClientTlsConfig,
+    fn bootstrap_tls_material(
+        cert_path: &Path,
+        key_path: &Path,
+        rotation_state_path: &Path,
+        common_name: &str,
     ) -> Result<(), Box<dyn std::error::Error>> {
+        let cert_exists = cert_path.exists();
+        let key_exists = key_path.exists();
+
         // If both cert and key exist, no bootstrap needed
-        if config.cert_exists() && config.key_exists() {
+        if cert_exists && key_exists {
             return Ok(());
         }
 
         // If only one exists (partial state from interrupted bootstrap), remove it
         // before regenerating to avoid inconsistent material on disk
-        if config.cert_exists() != config.key_exists() {
-            if config.cert_exists() {
-                let _ = fs::remove_file(&config.cert_path);
-            }
-            if config.key_exists() {
-                let _ = fs::remove_file(&config.key_path);
-            }
+        if cert_exists {
+            let _ = fs::remove_file(cert_path);
+        }
+        if key_exists {
+            let _ = fs::remove_file(key_path);
         }
 
-        // Generate new certificate
-        let (cert_pem, key_pem) = generate_self_signed_cert("roco-client", CERT_VALIDITY_DAYS)?;
-
-        // Write cert and key atomically
-        write_atomic_with_backup(&config.cert_path, &cert_pem)?;
-        write_atomic_with_backup(&config.key_path, &key_pem)?;
-        write_rotation_state(&config.rotation_state_path(), &cert_pem, None)?;
-
+        let (cert_pem, key_pem) = generate_self_signed_cert(common_name, CERT_VALIDITY_DAYS)?;
+        write_atomic_with_backup(cert_path, &cert_pem)?;
+        write_atomic_with_backup(key_path, &key_pem)?;
+        write_rotation_state(rotation_state_path, &cert_pem, None)?;
         Ok(())
+    }
+
+    /// Bootstrap client TLS materials if they don't exist
+    pub fn bootstrap_client_tls(
+        config: &server::ClientTlsConfig,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        bootstrap_tls_material(
+            &config.cert_path,
+            &config.key_path,
+            &config.rotation_state_path(),
+            "roco-client",
+        )
     }
 
     /// Bootstrap server TLS materials if they don't exist
     pub fn bootstrap_server_tls(
         config: &server::ServerTlsConfig,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // If both cert and key exist, no bootstrap needed
-        if config.cert_exists() && config.key_exists() {
-            return Ok(());
-        }
-
-        // If only one exists (partial state from interrupted bootstrap), remove it
-        // before regenerating to avoid inconsistent material on disk
-        if config.cert_exists() != config.key_exists() {
-            if config.cert_exists() {
-                let _ = fs::remove_file(&config.cert_path);
-            }
-            if config.key_exists() {
-                let _ = fs::remove_file(&config.key_path);
-            }
-        }
-
-        // Generate new certificate
-        let (cert_pem, key_pem) =
-            generate_self_signed_cert("rocolatey-server", CERT_VALIDITY_DAYS)?;
-
-        // Write cert and key atomically
-        write_atomic_with_backup(&config.cert_path, &cert_pem)?;
-        write_atomic_with_backup(&config.key_path, &key_pem)?;
-        write_rotation_state(&config.rotation_state_path(), &cert_pem, None)?;
+        bootstrap_tls_material(
+            &config.cert_path,
+            &config.key_path,
+            &config.rotation_state_path(),
+            "rocolatey-server",
+        )?;
 
         // Ensure authorized_keys file exists (empty is OK)
         if !config.authorized_keys_exist() {
@@ -918,13 +911,18 @@ pub mod bootstrap {
 
     /// Get server TLS diagnostics for setup and troubleshooting
     pub fn get_server_diagnostics() -> server::ServerTlsDiagnostics {
-        let config = server::ServerTlsConfig::default();
+        get_server_diagnostics_with_config(&server::ServerTlsConfig::default())
+    }
 
+    /// Get server TLS diagnostics for a specific trust configuration
+    pub fn get_server_diagnostics_with_config(
+        config: &server::ServerTlsConfig,
+    ) -> server::ServerTlsDiagnostics {
         let cert_exists = config.cert_exists();
         let key_exists = config.key_exists();
         let authorized_keys_exist = config.authorized_keys_exist();
         let (authorized_keys_valid, authorized_keys_entry_count) = if authorized_keys_exist {
-            match validate_authorized_keys_file(&config) {
+            match validate_authorized_keys_file(config) {
                 Ok(count) => (true, count),
                 Err(_) => (false, 0),
             }

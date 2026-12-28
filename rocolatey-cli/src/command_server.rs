@@ -195,7 +195,7 @@ fn get_server_diagnostics_safe() -> Result<ServerTlsDiagnostics, String> {
     if !cert_dir.exists() {
         return Err("Server trust directories not found".to_string());
     }
-    Ok(bootstrap::get_server_diagnostics())
+    Ok(bootstrap::get_server_diagnostics_with_config(&config))
 }
 
 fn gen_cert(force: bool) {
@@ -407,16 +407,19 @@ fn ensure_windows_service_admin_context() -> Result<(), Box<dyn std::error::Erro
 
 #[cfg(windows)]
 fn resolve_server_exe_for_service() -> Result<PathBuf, Box<dyn std::error::Error>> {
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or("Could not determine roco executable directory")?;
+    let dir = match std::env::var("ROCO_TOOLS_PATH") {
+        Ok(tools_path) if !tools_path.trim().is_empty() => PathBuf::from(tools_path),
+        _ => std::env::current_exe()?
+            .parent()
+            .ok_or("Could not determine roco executable directory")?
+            .to_path_buf(),
+    };
     let candidate = dir.join("rocolatey-server.exe");
     if candidate.exists() {
         return Ok(candidate);
     }
     Err(format!(
-        "rocolatey-server.exe not found next to roco at '{}'. Place rocolatey-server.exe in the same directory and rerun.",
+        "rocolatey-server.exe not found in '{}'. Place rocolatey-server.exe next to roco (or set ROCO_TOOLS_PATH) and rerun.",
         candidate.display()
     )
     .into())
@@ -533,6 +536,7 @@ fn print_bootstrap_outcome(outcome: &BootstrapOutcome) {
             outcome.account
         );
     }
+    anstream::println!("Client fingerprint: {}", outcome.fingerprint);
     anstream::println!("Client cert: {}", outcome.client_cert_path);
     anstream::println!("Client key: {}", outcome.client_key_path);
     anstream::println!(

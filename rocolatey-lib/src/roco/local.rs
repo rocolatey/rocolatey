@@ -9,9 +9,7 @@ use std::io::Read;
 use zip::ZipArchive;
 
 use crate::println_verbose;
-use crate::roco::{
-    get_choco_sources, get_chocolatey_dir, xml_attribs_to_map, Feed, NuspecTag, Package,
-};
+use crate::roco::{get_chocolatey_dir, xml_attribs_to_map, Feed, NuspecTag, Package};
 use crate::server::DependencyTreeNode;
 
 pub fn get_local_packages(
@@ -170,95 +168,6 @@ pub fn get_dependency_tree_nodes(filter: &str) -> Vec<DependencyTreeNode> {
     nodes
 }
 
-pub fn get_local_packages_text(filter: &str, limitoutput: bool) -> String {
-    let (packages, num_packages) = get_local_packages(filter).unwrap();
-    let mut res = String::new();
-    res.push_str(get_package_list_text(packages, limitoutput).as_ref());
-    if !limitoutput {
-        res.push_str(&format!("\r\n{} packages installed.", num_packages));
-    }
-    res
-}
-
-pub fn get_local_packages_json(filter: &str) -> String {
-    let (packages, _num_packages) = get_local_packages(filter).unwrap();
-    serde_json::to_string(&packages).unwrap_or_default()
-}
-
-pub fn get_local_bad_packages_text(limitoutput: bool) -> String {
-    let packages = get_local_bad_packages().unwrap();
-    let num_packages = packages.len();
-    let mut res = String::new();
-    res.push_str(get_package_list_text(packages, limitoutput).as_ref());
-    if !limitoutput {
-        res.push_str(&format!("\r\n{} packages in lib-bad.", num_packages));
-    }
-    res
-}
-
-pub fn get_sources_text(limitoutput: bool) -> String {
-    let mut res = String::new();
-    let sources = get_choco_sources().unwrap();
-
-    fn c_bool(v: bool) -> &'static str {
-        match v {
-            true => "True",
-            false => "False",
-        }
-    }
-
-    let num_iterations = sources.len() - 1;
-    for (i, f) in sources.iter().enumerate() {
-        res.push_str(
-            &(match limitoutput {
-                true => {
-                    let user = match &f.credential {
-                        Some(auth) => auth.user.clone(),
-                        None => String::new(),
-                    };
-                    let certificate = (f.certificate.as_ref().unwrap_or(&String::new())).clone();
-                    format!(
-                        "{}|{}|{}|{}|{}|{}|{}|{}|{}",
-                        f.name,
-                        f.url,
-                        c_bool(f.disabled),
-                        user,
-                        certificate,
-                        f.priority,
-                        c_bool(f.bypass_proxy),
-                        c_bool(f.self_service),
-                        c_bool(f.admin_only),
-                    )
-                }
-                false => {
-                    let name_1 = match f.disabled {
-                        true => format!("{} [Disabled]", f.name),
-                        false => f.name.clone(),
-                    };
-                    let name_2 = match &f.credential {
-                        Some(_) => format!("{} (Authenticated)", f.url),
-                        None => format!("{} ", f.url),
-                    };
-                    format!(
-                        "{} - {}| Priority {}|Bypass Proxy - {}|Self-Service - {}|Admin Only - {}.",
-                        name_1,
-                        name_2,
-                        f.priority,
-                        c_bool(f.bypass_proxy),
-                        c_bool(f.self_service),
-                        c_bool(f.admin_only)
-                    )
-                }
-            }),
-        );
-        if i < num_iterations {
-            res.push_str("\r\n");
-        }
-    }
-
-    res
-}
-
 pub fn filter_packages(filter: &str, packages: Vec<Package>) -> Vec<Package> {
     let mut res: Vec<Package> = Vec::new();
     let filter = filter.to_lowercase();
@@ -268,20 +177,6 @@ pub fn filter_packages(filter: &str, packages: Vec<Package>) -> Vec<Package> {
             continue;
         }
         res.push(p.clone());
-    }
-    res
-}
-
-pub fn get_package_list_text(packages: Vec<Package>, limitoutput: bool) -> String {
-    let mut res = String::new();
-    let num_iterations = packages.len();
-    let sep = if limitoutput { "|" } else { " " };
-
-    for (i, p) in packages.iter().enumerate() {
-        res.push_str(&format!("{}{}{}", p.id(), sep, p.version()));
-        if i < (num_iterations - 1) {
-            res.push_str("\r\n");
-        }
     }
     res
 }

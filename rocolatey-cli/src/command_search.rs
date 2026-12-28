@@ -3,8 +3,7 @@ use rocolatey_lib::server::RocoServerPackagesResponse;
 use rocolatey_lib::server::RocoServerSearchRequest;
 
 use crate::output_style;
-use crate::server_contract::validate_schema_version;
-use crate::server_deny::print_deny_if_present;
+use crate::remote_output::{fetch_and_render, RemoteMethod, RemoteRequest};
 
 pub async fn search(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -32,12 +31,7 @@ pub async fn search(matches: &clap::ArgMatches) {
     };
 
     if json {
-        match serde_json::to_string(&pkgs) {
-            Ok(s) => {
-                anstream::println!("{}", s);
-            }
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
+        output_style::print_json(&pkgs);
         return;
     }
 
@@ -46,16 +40,13 @@ pub async fn search(matches: &clap::ArgMatches) {
         return;
     }
 
-    let mode = if r {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
-
     let mut sorted: Vec<_> = pkgs.values().collect();
     sorted.sort_by_key(|a| a.id.to_lowercase());
 
-    anstream::print!("{}", render_search_output(&sorted, r, mode));
+    anstream::print!(
+        "{}",
+        render_search_output(&sorted, r, output_style::mode_for_limitoutput(r))
+    );
 }
 
 async fn search_remote(r: bool, json: bool, pkg: &str) {
@@ -65,55 +56,31 @@ async fn search_remote(r: bool, json: bool, pkg: &str) {
     })
     .expect("serialize search request");
 
-    let res =
-        rocolatey_lib::roco::roco_server::run_on_server_simple_post("/search/json", &request_body)
-            .await;
-
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/search/json", &s) {
-                return;
+    fetch_and_render::<RocoServerPackagesResponse, _>(
+        RemoteRequest {
+            endpoint: "/search/json",
+            body: request_body,
+            method: RemoteMethod::Post,
+            json,
+            fetch_error: "Error fetching search results from server",
+            parse_error: "Error parsing search response from server",
+        },
+        |response| {
+            if response.data.is_empty() {
+                anstream::println!("No packages found matching '{}'.", pkg);
+                return String::new();
             }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
-                Ok(response) => {
-                    if let Err(err) =
-                        validate_schema_version(response.schema_version, "/search/json")
-                    {
-                        anstream::eprintln!("{}", err);
-                        return;
-                    }
-                    let pkgs = response.data;
-                    if pkgs.is_empty() {
-                        anstream::println!("No packages found matching '{}'.", pkg);
-                        return;
-                    }
-                    let mode = if r {
-                        output_style::ColorMode::Never
-                    } else {
-                        output_style::current()
-                    };
-                    let sorted: Vec<_> = pkgs.iter().collect();
-                    anstream::print!("{}", render_search_output(&sorted, r, mode));
-                }
-                Err(e) => anstream::eprintln!("Error parsing search response from server: {}", e),
-            }
-        }
-        None => anstream::eprintln!("Error fetching search results from server"),
-    }
+            let sorted: Vec<_> = response.data.iter().collect();
+            render_search_output(&sorted, r, output_style::mode_for_limitoutput(r))
+        },
+    )
+    .await;
 }
 
 fn render_search_output(sorted: &[&Package], r: bool, mode: output_style::ColorMode) -> String {
     let mut res = String::new();
     for p in sorted {
-        let version_token = if p.version.contains('-') {
-            output_style::version_prerelease(&p.version, mode)
-        } else {
-            output_style::version_stable(&p.version, mode)
-        };
+        let version_token = output_style::version_token(&p.version, mode);
         let row = format!("{} [{}]", p.id, version_token);
         res.push_str(&output_style::package(&row, mode));
         res.push('\n');

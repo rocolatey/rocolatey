@@ -1,238 +1,18 @@
+mod common;
+
+use common::*;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
-static SERVER_BINARY_ONCE: OnceLock<PathBuf> = OnceLock::new();
-
-fn reserve_free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .expect("failed to reserve an ephemeral port")
-        .local_addr()
-        .expect("failed to read reserved local address")
-        .port()
-}
-
-fn copy_dir_recursive(src: &Path, dst: &Path) {
-    fs::create_dir_all(dst).expect("create destination directory");
-    for entry in fs::read_dir(src).expect("read source directory") {
-        let entry = entry.expect("read directory entry");
-        let src_path = entry.path();
-        let dst_path = dst.join(entry.file_name());
-        let metadata = entry.metadata().expect("read directory metadata");
-        if metadata.is_dir() {
-            copy_dir_recursive(&src_path, &dst_path);
-        } else {
-            fs::copy(&src_path, &dst_path).expect("copy file");
-        }
-    }
-}
-
-fn stdout(output: &Output) -> String {
-    String::from_utf8(output.stdout.clone()).expect("stdout must be valid UTF-8")
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).expect("stderr must be valid UTF-8")
-}
-
-fn run_roco_with_env(
-    args: &[&str],
-    chocolatey_home: &Path,
-    port: Option<u16>,
-    extra_env: &[(&str, &str)],
-) -> Output {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_roco"));
-    cmd.env("ChocolateyInstall", chocolatey_home);
-    if let Some(port) = port {
-        cmd.env("ROCO_SERVER_IP", "127.0.0.1")
-            .env("ROCO_SERVER_PORT", port.to_string());
-    }
-    for (key, value) in extra_env {
-        cmd.env(key, value);
-    }
-    cmd.args(args);
-    cmd.output().expect("run roco command")
-}
-
-fn resolve_server_binary_path() -> PathBuf {
-    SERVER_BINARY_ONCE
-        .get_or_init(|| {
-            let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-
-            let server_binary = {
-                #[cfg(windows)]
-                {
-                    repo_root.join("target/debug/rocolatey-server.exe")
-                }
-                #[cfg(not(windows))]
-                {
-                    repo_root.join("target/debug/rocolatey-server")
-                }
-            };
-
-            if !server_binary.exists() {
-                let status = Command::new("cargo")
-                    .current_dir(&repo_root)
-                    .args(["build", "-q", "-p", "rocolatey-server"])
-                    .status()
-                    .expect("failed to prebuild rocolatey-server binary");
-                assert!(status.success(), "failed to build rocolatey-server binary");
-            }
-
-            assert!(
-                server_binary.exists(),
-                "rocolatey-server binary not found at {}",
-                server_binary.display()
-            );
-
-            server_binary
-        })
-        .clone()
-}
-
-fn start_server_with_env(port: u16, chocolatey_home: &Path, extra_env: &[(&str, &str)]) -> Child {
-    let mut command = Command::new(resolve_server_binary_path());
-    command.env("ChocolateyInstall", chocolatey_home);
-    for (key, value) in extra_env {
-        command.env(key, value);
-    }
-
-    command
-        .args(["--address", "127.0.0.1", "--port", &port.to_string()])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("failed to start rocolatey-server binary")
-}
-
-fn prepare_tls_test_roots() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
-    let unique = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system time before epoch")
-        .as_nanos();
-
-    let workspace = std::env::temp_dir().join(format!(
-        "rocolatey-ssl-full-stack-{}-{}",
-        std::process::id(),
-        unique
-    ));
-    let client_home = workspace.join("client-home");
-    let server_root = workspace.join("server-root");
-    let fake_home = workspace.join("fake-choco-home");
-    let fake_repo = repo_root.join("test/fake_repo");
-
-    fs::create_dir_all(&client_home).expect("create client root");
-    fs::create_dir_all(&server_root).expect("create server root");
-    copy_dir_recursive(&repo_root.join("test/fake_choco_home"), &fake_home);
-    fs::create_dir_all(fake_home.join("lib-bad")).expect("create empty lib-bad directory");
-
-    let config_path = fake_home.join("config/chocolatey.config");
-    let config = fs::read_to_string(&config_path).expect("read fake chocolatey.config");
-    let fake_repo_value = fake_repo.to_string_lossy().replace('&', "&amp;");
-    let config = config
-        .replace(
-            r#"<source id="chocolatey" value="https://chocolatey.org/api/v2" disabled="false""#,
-            r#"<source id="chocolatey" value="https://chocolatey.org/api/v2" disabled="true""#,
-        )
-        .replace(
-            r#"<source id="nuget.org" value="https://api.nuget.org/v3/index.json" disabled="false""#,
-            r#"<source id="nuget.org" value="https://api.nuget.org/v3/index.json" disabled="true""#,
-        )
-        .replace(
-            r#"<source id="local-dev" value="c:/local-pkgs" disabled="true""#,
-            &format!(
-                r#"<source id="local-dev" value="{}" disabled="false""#,
-                fake_repo_value
-            ),
-        );
-    fs::write(&config_path, config).expect("write fake chocolatey.config");
-
+fn prepare_tls_test_roots() -> (TempDirGuard, PathBuf, PathBuf, PathBuf) {
+    let (workspace, client_home, server_root, fake_home, _) =
+        common::prepare_tls_test_roots("ssl-full-stack");
     (workspace, client_home, server_root, fake_home)
-}
-
-fn wait_for_remote_tls_success(
-    chocolatey_home: &Path,
-    port: u16,
-    extra_env: &[(&str, &str)],
-) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        let output = run_roco_with_env(
-            &["source", "--json"],
-            chocolatey_home,
-            Some(port),
-            extra_env,
-        );
-
-        if output.status.success() {
-            let output_stdout = stdout(&output);
-            let output_stderr = stderr(&output);
-            let has_ready_payload = output_stdout.contains("\"schema_version\":1")
-                || output_stdout.contains("\"schema_version\": 1")
-                || output_stdout.contains("local-dev");
-            let has_transport_error = output_stderr.contains("Request to ")
-                || output_stderr.contains("Error fetching")
-                || output_stderr.contains("Connection refused")
-                || output_stderr.contains("error trying to connect");
-
-            if has_ready_payload && !has_transport_error {
-                return output;
-            }
-        }
-
-        if Instant::now() > deadline {
-            panic!(
-                "server did not reach the expected success state; last stderr was: {}",
-                stderr(&output)
-            );
-        }
-
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
-fn wait_for_remote_request_without_refused(
-    args: &[&str],
-    chocolatey_home: &Path,
-    port: u16,
-    extra_env: &[(&str, &str)],
-) -> Output {
-    let deadline = Instant::now() + Duration::from_secs(120);
-    loop {
-        let output = run_roco_with_env(args, chocolatey_home, Some(port), extra_env);
-        let output_stderr = stderr(&output);
-
-        // Retry only for startup transport refusals; TLS verification failures should return immediately.
-        if !output_stderr.contains("Connection refused")
-            && !output_stderr.contains("tcp connect error")
-        {
-            return output;
-        }
-
-        if Instant::now() > deadline {
-            panic!(
-                "server never progressed past connection-refused startup window; last stderr was: {}",
-                output_stderr
-            );
-        }
-
-        thread::sleep(Duration::from_millis(250));
-    }
-}
-
-fn read_client_certificate_fingerprint(client_cert_path: &Path) -> String {
-    let cert_pem = fs::read(client_cert_path).expect("read client cert");
-    rocolatey_lib::bootstrap::fingerprint_full(&cert_pem).expect("fingerprint client cert")
-}
-
-fn read_server_certificate_pem(server_cert_path: &Path) -> Vec<u8> {
-    fs::read(server_cert_path).expect("read server cert")
 }
 
 fn make_server_cert_with_window(
@@ -253,22 +33,6 @@ fn make_server_cert_with_window(
         .serialize_pem()
         .expect("serialize cert")
         .into_bytes()
-}
-
-fn wait_for_server_exit(child: &mut Child, timeout: Duration) -> Option<std::process::ExitStatus> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return Some(status),
-            Ok(None) => {
-                if Instant::now() > deadline {
-                    return None;
-                }
-            }
-            Err(_) => return None,
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
 }
 
 fn start_plaintext_probe_server() -> (u16, Arc<Mutex<Vec<u8>>>, thread::JoinHandle<()>) {
@@ -323,46 +87,21 @@ fn start_plaintext_probe_server() -> (u16, Arc<Mutex<Vec<u8>>>, thread::JoinHand
 fn ssl_full_stack_valid_pinned_server_certificate_succeeds() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "certificate generation failed: stdout={:?} stderr={:?}",
-        stdout(&gen_cert_output),
-        stderr(&gen_cert_output)
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
     let server_cert = read_server_certificate_pem(&server_cfg.cert_path);
     fs::write(&client_cfg.known_server_keys_path, server_cert).expect("write pinned server cert");
 
-    let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(
-        &server_cfg.authorized_keys_path,
-        format!("{}\n", client_fingerprint),
-    )
-    .expect("write enrolled client fingerprint");
+    enroll_client(&client_cfg, &server_cfg);
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &shared_env);
+    let _server = start_server_with_env(port, &fake_home, &shared_env);
 
     let success_output = wait_for_remote_tls_success(&fake_home, port, &shared_env);
     let success_stdout = stdout(&success_output);
@@ -379,52 +118,24 @@ fn ssl_full_stack_valid_pinned_server_certificate_succeeds() {
         "expected source payload after successful pinned TLS request, got: {:?}",
         success_stdout
     );
-
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]
 fn ssl_full_stack_missing_pinned_server_certificate_fails_with_guidance() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "certificate generation failed: stdout={:?} stderr={:?}",
-        stdout(&gen_cert_output),
-        stderr(&gen_cert_output)
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
-    let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(
-        &server_cfg.authorized_keys_path,
-        format!("{}\n", client_fingerprint),
-    )
-    .expect("write enrolled client fingerprint");
+    enroll_client(&client_cfg, &server_cfg);
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &shared_env);
+    let _server = start_server_with_env(port, &fake_home, &shared_env);
 
     let output = wait_for_remote_request_without_refused(
         &["source", "--json"],
@@ -447,49 +158,21 @@ fn ssl_full_stack_missing_pinned_server_certificate_fails_with_guidance() {
         "expected pinning setup guidance in stderr, got: {:?}",
         output_stderr
     );
-
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]
 fn ssl_full_stack_unpinned_server_certificate_is_rejected() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "certificate generation failed: stdout={:?} stderr={:?}",
-        stdout(&gen_cert_output),
-        stderr(&gen_cert_output)
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
-    let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    fs::write(
-        &server_cfg.authorized_keys_path,
-        format!("{}\n", client_fingerprint),
-    )
-    .expect("write enrolled client fingerprint");
+    enroll_client(&client_cfg, &server_cfg);
 
     // Pin a different self-signed certificate than the one the server actually presents.
     let wrong_pinned_cert = make_server_cert_with_window(
@@ -500,7 +183,7 @@ fn ssl_full_stack_unpinned_server_certificate_is_rejected() {
         .expect("write mismatched pinned server cert");
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &shared_env);
+    let _server = start_server_with_env(port, &fake_home, &shared_env);
 
     let output = wait_for_remote_request_without_refused(
         &["source", "--json"],
@@ -525,42 +208,19 @@ fn ssl_full_stack_unpinned_server_certificate_is_rejected() {
         "expected TLS certificate verification failure for mismatched pin; stderr={:?}",
         output_stderr
     );
-
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]
 fn ssl_full_stack_protected_route_never_targets_http_plaintext() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "certificate generation failed: stdout={:?} stderr={:?}",
-        stdout(&gen_cert_output),
-        stderr(&gen_cert_output)
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
     // Client certs must exist and a pinned cert must be present so the client attempts a request.
     let server_cert = read_server_certificate_pem(&server_cfg.cert_path);
@@ -617,13 +277,8 @@ fn ssl_full_stack_protected_route_never_targets_http_plaintext() {
 fn ssl_local_bootstrap_first_run_completes_and_allows_server_access() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
     let bootstrap_output = run_roco_with_env(
         &["server", "--bootstrap-local-trust"],
@@ -645,16 +300,8 @@ fn ssl_local_bootstrap_first_run_completes_and_allows_server_access() {
         out
     );
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
     assert!(
         client_cfg.cert_path.exists(),
@@ -691,7 +338,7 @@ fn ssl_local_bootstrap_first_run_completes_and_allows_server_access() {
     );
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &shared_env);
+    let _server = start_server_with_env(port, &fake_home, &shared_env);
     let success = wait_for_remote_tls_success(&fake_home, port, &shared_env);
     let success_stdout = stdout(&success);
     assert!(
@@ -704,41 +351,19 @@ fn ssl_local_bootstrap_first_run_completes_and_allows_server_access() {
         success_stdout.contains("schema_version") || success_stdout.contains("local-dev"),
         "expected valid server response after local bootstrap"
     );
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]
 fn ssl_empty_enrollment_emergency_override_is_fingerprint_scoped_and_one_shot() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "certificate generation failed: stdout={:?} stderr={:?}",
-        stdout(&gen_cert_output),
-        stderr(&gen_cert_output)
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
+    let server_cfg = server_tls_config(&server_root);
 
     let server_cert = read_server_certificate_pem(&server_cfg.cert_path);
     fs::write(&client_cfg.known_server_keys_path, server_cert).expect("write pinned server cert");
@@ -747,18 +372,14 @@ fn ssl_empty_enrollment_emergency_override_is_fingerprint_scoped_and_one_shot() 
     fs::write(&server_cfg.authorized_keys_path, "").expect("write empty authorized_keys");
 
     let client_fingerprint = read_client_certificate_fingerprint(&client_cfg.cert_path);
-    let override_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-        (
-            rocolatey_lib::server::authorization::EMERGENCY_TRUST_OVERRIDE_ENV,
-            client_fingerprint.as_str(),
-        ),
-    ];
+    let mut override_env = shared_env.to_vec();
+    override_env.push((
+        rocolatey_lib::server::authorization::EMERGENCY_TRUST_OVERRIDE_ENV,
+        client_fingerprint.as_str(),
+    ));
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &override_env);
+    let _server = start_server_with_env(port, &fake_home, &override_env);
 
     let first = wait_for_remote_tls_success(&fake_home, port, &override_env);
     assert!(
@@ -795,22 +416,14 @@ fn ssl_empty_enrollment_emergency_override_is_fingerprint_scoped_and_one_shot() 
         "audit log must include full override fingerprint; got: {:?}",
         audit_content
     );
-
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]
 fn ssl_local_bootstrap_is_idempotent() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
     let first = run_roco_with_env(
         &["server", "--bootstrap-local-trust"],
@@ -838,16 +451,8 @@ fn ssl_local_bootstrap_is_idempotent() {
         second_out
     );
 
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
+    let server_cfg = server_tls_config(&server_root);
+    let client_cfg = client_tls_config(&client_home);
     let client_cert = fs::read(&client_cfg.cert_path).expect("read client cert");
     let client_fingerprint =
         rocolatey_lib::bootstrap::fingerprint_full(&client_cert).expect("fingerprint");
@@ -868,26 +473,12 @@ fn ssl_local_bootstrap_is_idempotent() {
 fn ssl_local_bootstrap_preserves_existing_authorized_keys_entries() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "cert generation must succeed"
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let server_cfg = server_tls_config(&server_root);
     let external_fp = "externalfingerprint0000000000000000000000000A";
     fs::write(
         &server_cfg.authorized_keys_path,
@@ -921,26 +512,12 @@ fn ssl_local_bootstrap_preserves_existing_authorized_keys_entries() {
 fn ssl_server_startup_fails_closed_on_expired_certificate() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "cert generation must succeed"
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let server_cfg = server_tls_config(&server_root);
 
     let expired_cert = make_server_cert_with_window(
         time::OffsetDateTime::now_utc() - time::Duration::days(30),
@@ -966,26 +543,12 @@ fn ssl_server_startup_fails_closed_on_expired_certificate() {
 fn ssl_server_startup_fails_closed_on_clock_skew_certificate() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
-    let gen_cert_output =
-        run_roco_with_env(&["server", "--gen-cert"], &fake_home, None, &shared_env);
-    assert!(
-        gen_cert_output.status.success(),
-        "cert generation must succeed"
-    );
+    generate_certs(&fake_home, &shared_env);
 
-    let server_cfg = rocolatey_lib::server::ServerTlsConfig::new(
-        server_root.join("server.crt.pem"),
-        server_root.join("server.key.pem"),
-        server_root.join("authorized_keys"),
-    );
+    let server_cfg = server_tls_config(&server_root);
 
     let future_start = time::OffsetDateTime::now_utc() + time::Duration::hours(2);
     let skewed_cert =
@@ -1010,13 +573,8 @@ fn ssl_server_startup_fails_closed_on_clock_skew_certificate() {
 async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
     let (_workspace, client_home, server_root, fake_home) = prepare_tls_test_roots();
 
-    let client_xdg = client_home.to_string_lossy().to_string();
-    let server_trust = server_root.to_string_lossy().to_string();
-    let shared_env = [
-        ("XDG_CONFIG_HOME", client_xdg.as_str()),
-        ("APPDATA", client_xdg.as_str()),
-        ("ROCO_SERVER_TRUST_DIR", server_trust.as_str()),
-    ];
+    let tls_env = TlsTestEnv::new(&client_home, &server_root);
+    let shared_env = tls_env.pairs();
 
     let bootstrap_output = run_roco_with_env(
         &["server", "--bootstrap-local-trust"],
@@ -1030,7 +588,7 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
     );
 
     let port = reserve_free_port();
-    let mut server = start_server_with_env(port, &fake_home, &shared_env);
+    let _server = start_server_with_env(port, &fake_home, &shared_env);
 
     let ready = wait_for_remote_tls_success(&fake_home, port, &shared_env);
     assert!(
@@ -1038,11 +596,7 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
         "server should be ready before schema check"
     );
 
-    let client_cfg = rocolatey_lib::server::ClientTlsConfig::new(
-        client_home.join("rocolatey/client/client.crt.pem"),
-        client_home.join("rocolatey/client/client.key.pem"),
-        client_home.join("rocolatey/client/known_server_keys"),
-    );
+    let client_cfg = client_tls_config(&client_home);
     let pinned = fs::read_to_string(&client_cfg.known_server_keys_path).expect("read pinned cert");
     let cert = reqwest::Certificate::from_pem(pinned.as_bytes()).expect("parse pinned cert");
     let http = reqwest::Client::builder()
@@ -1071,9 +625,6 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
         deny.code,
         rocolatey_lib::server::RocoServerDenyCode::InvalidRequest
     );
-
-    let _ = server.kill();
-    let _ = server.wait();
 }
 
 #[test]

@@ -75,6 +75,25 @@ pub struct Feed {
     pub service_index: Option<nuget3::NuGetV3Index>,
 }
 
+impl Default for Feed {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            url: String::new(),
+            credential: None,
+            proxy: None,
+            disabled: false,
+            certificate: None,
+            bypass_proxy: false,
+            self_service: false,
+            admin_only: false,
+            priority: 0,
+            feed_type: FeedType::Unknown,
+            service_index: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Credential {
     pub user: String,

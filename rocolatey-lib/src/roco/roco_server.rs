@@ -15,15 +15,6 @@ fn client_fingerprint_header_value(
     crate::bootstrap::fingerprint_full(&cert_pem)
 }
 
-fn determine_scheme() -> &'static str {
-    "https"
-}
-
-fn build_client() -> Result<reqwest::Client, Box<dyn std::error::Error>> {
-    let tls_config = ClientTlsConfig::default();
-    build_client_with_config(&tls_config)
-}
-
 fn build_client_with_config(
     tls_config: &ClientTlsConfig,
 ) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
@@ -35,7 +26,7 @@ fn build_client_with_config(
             return Err(format!(
                 "Pinned server certificate not found at {}. \
                  Copy the server's certificate PEM there before running remote commands \
-                 (see `roco setup` for guidance).",
+                 (see `roco server --setup-tls-help` for guidance).",
                 tls_config.known_server_keys_path.display()
             )
             .into());
@@ -69,26 +60,21 @@ fn build_client_with_config(
     } else {
         Err(format!(
             "TLS client materials not found at {} / {}. \n\
-             Run `roco setup` to generate client credentials before connecting to a rocolatey server.",
+             Run `roco server --gen-cert` to generate client credentials before connecting to a rocolatey server.",
             tls_config.cert_path.display(),
             tls_config.key_path.display()
         ).into())
     }
 }
 
-fn resolve_server_url(
-    server_ip: &str,
-    server_port: u16,
-    scheme: &str,
-    request_path: &str,
-) -> String {
+fn resolve_server_url(server_ip: &str, server_port: u16, request_path: &str) -> String {
     format!(
-        "{}://{}:{}/rocolatey{}",
-        scheme, server_ip, server_port, request_path
+        "https://{}:{}/rocolatey{}",
+        server_ip, server_port, request_path
     )
 }
 
-fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
+pub fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
     let deny = match serde_json::from_str::<crate::server::RocoServerDenyResponse>(body) {
         Ok(v) => v,
         Err(_) => return false,
@@ -113,14 +99,19 @@ fn print_deny_if_present(endpoint: &str, body: &str) -> bool {
     true
 }
 
-pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) -> Option<String> {
+fn default_server_url(request_path: &str) -> String {
     let (_, ip) = crate::server::get_server_ip();
     let (_, port) = crate::server::get_server_port();
-    let scheme = determine_scheme();
-    let url = resolve_server_url(&ip, port.parse().unwrap_or_default(), scheme, request_path);
-    let tls_config = ClientTlsConfig::default();
+    resolve_server_url(&ip, port.parse().unwrap_or_default(), request_path)
+}
 
-    let client = match build_client() {
+async fn send_simple_request(
+    url: &str,
+    method: reqwest::Method,
+    request_body: &str,
+    tls_config: &ClientTlsConfig,
+) -> Option<String> {
+    let client = match build_client_with_config(tls_config) {
         Ok(c) => c,
         Err(e) => {
             anstream::eprintln!("Failed to build HTTP client: {}", e);
@@ -128,17 +119,16 @@ pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) ->
         }
     };
 
-    match client
-        .get(&url)
+    let request = client
+        .request(method, url)
         .header(CONTENT_TYPE, "application/json")
         .header(
             crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(&tls_config).unwrap_or_default(),
+            client_fingerprint_header_value(tls_config).unwrap_or_default(),
         )
-        .body(request_body.to_string())
-        .send()
-        .await
-    {
+        .body(request_body.to_string());
+
+    match request.send().await {
         Ok(resp) => match resp.text().await {
             Ok(txt) => Some(txt),
             Err(e) => {
@@ -160,6 +150,17 @@ pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) ->
     }
 }
 
+pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) -> Option<String> {
+    let url = default_server_url(request_path);
+    send_simple_request(
+        &url,
+        reqwest::Method::GET,
+        request_body,
+        &ClientTlsConfig::default(),
+    )
+    .await
+}
+
 pub async fn run_on_server_simple_get_with_config(
     server_ip: &str,
     server_port: u16,
@@ -167,91 +168,19 @@ pub async fn run_on_server_simple_get_with_config(
     request_body: &str,
     tls_config: &ClientTlsConfig,
 ) -> Option<String> {
-    let url = resolve_server_url(server_ip, server_port, "https", request_path);
-
-    let client = match build_client_with_config(tls_config) {
-        Ok(c) => c,
-        Err(e) => {
-            anstream::eprintln!("Failed to build HTTP client: {}", e);
-            return None;
-        }
-    };
-
-    match client
-        .get(&url)
-        .header(CONTENT_TYPE, "application/json")
-        .header(
-            crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(tls_config).unwrap_or_default(),
-        )
-        .body(request_body.to_string())
-        .send()
-        .await
-    {
-        Ok(resp) => match resp.text().await {
-            Ok(txt) => Some(txt),
-            Err(e) => {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-                None
-            }
-        },
-        Err(e) => {
-            if handle_tls_cert_error(&e).await {
-                anstream::eprintln!(
-                    "[INFO] Server certificate renewed. Please retry your request."
-                );
-            } else {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-            }
-            None
-        }
-    }
+    let url = resolve_server_url(server_ip, server_port, request_path);
+    send_simple_request(&url, reqwest::Method::GET, request_body, tls_config).await
 }
 
 pub async fn run_on_server_simple_post(request_path: &str, request_body: &str) -> Option<String> {
-    let (_, ip) = crate::server::get_server_ip();
-    let (_, port) = crate::server::get_server_port();
-    let scheme = determine_scheme();
-    let url = resolve_server_url(&ip, port.parse().unwrap_or_default(), scheme, request_path);
-    let tls_config = ClientTlsConfig::default();
-
-    let client = match build_client() {
-        Ok(c) => c,
-        Err(e) => {
-            anstream::eprintln!("Failed to build HTTP client: {}", e);
-            return None;
-        }
-    };
-
-    match client
-        .post(&url)
-        .header(CONTENT_TYPE, "application/json")
-        .header(
-            crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(&tls_config).unwrap_or_default(),
-        )
-        .body(request_body.to_string())
-        .send()
-        .await
-    {
-        Ok(resp) => match resp.text().await {
-            Ok(txt) => Some(txt),
-            Err(e) => {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-                None
-            }
-        },
-        Err(e) => {
-            if handle_tls_cert_error(&e).await {
-                anstream::eprintln!(
-                    "[INFO] Server certificate renewed. Please retry your request."
-                );
-            } else {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-            }
-            None
-        }
-    }
+    let url = default_server_url(request_path);
+    send_simple_request(
+        &url,
+        reqwest::Method::POST,
+        request_body,
+        &ClientTlsConfig::default(),
+    )
+    .await
 }
 
 pub async fn run_on_server_simple_post_with_config(
@@ -261,45 +190,8 @@ pub async fn run_on_server_simple_post_with_config(
     request_body: &str,
     tls_config: &ClientTlsConfig,
 ) -> Option<String> {
-    let url = resolve_server_url(server_ip, server_port, "https", request_path);
-
-    let client = match build_client_with_config(tls_config) {
-        Ok(c) => c,
-        Err(e) => {
-            anstream::eprintln!("Failed to build HTTP client: {}", e);
-            return None;
-        }
-    };
-
-    match client
-        .post(&url)
-        .header(CONTENT_TYPE, "application/json")
-        .header(
-            crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(tls_config).unwrap_or_default(),
-        )
-        .body(request_body.to_string())
-        .send()
-        .await
-    {
-        Ok(resp) => match resp.text().await {
-            Ok(txt) => Some(txt),
-            Err(e) => {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-                None
-            }
-        },
-        Err(e) => {
-            if handle_tls_cert_error(&e).await {
-                anstream::eprintln!(
-                    "[INFO] Server certificate renewed. Please retry your request."
-                );
-            } else {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-            }
-            None
-        }
-    }
+    let url = resolve_server_url(server_ip, server_port, request_path);
+    send_simple_request(&url, reqwest::Method::POST, request_body, tls_config).await
 }
 
 /// Run a Chocolatey command on a remote rocolatey server and poll for completion.
@@ -307,7 +199,7 @@ pub async fn run_on_server_simple_post_with_config(
 /// What it does:
 /// - Builds a JSON `RocoServerChocoCommandRequest` from the provided
 ///   `choco_args` and `package_names` and POSTs it to the server at
-///   `https://<ROCO_SERVER_IP>:<ROCO_SERVER_PORT>/rocolatey/choco` (or http:// if no TLS).
+///   `https://<ROCO_SERVER_IP>:<ROCO_SERVER_PORT>/rocolatey/choco`.
 /// - Expects the server to respond with a job id. It then polls
 ///   `GET /rocolatey/choco/status/<id>` to fetch
 ///   the job state and logs.
@@ -331,8 +223,7 @@ pub async fn run_on_server_simple_post_with_config(
 pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> i32 {
     let (_, ip) = crate::server::get_server_ip();
     let (_, port) = crate::server::get_server_port();
-    let scheme = determine_scheme();
-    let base = format!("{}://{}:{}/rocolatey", scheme, ip, port);
+    let base = format!("https://{}:{}/rocolatey", ip, port);
     let poll_millis = crate::server::get_server_poll_interval_millis();
 
     let command = choco_args
@@ -343,7 +234,8 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     args.extend(package_names.iter().map(|s| s.to_string()));
     let body = RocoServerChocoCommandRequest { command, args };
 
-    let client = match build_client() {
+    let tls_config = ClientTlsConfig::default();
+    let client = match build_client_with_config(&tls_config) {
         Ok(c) => c,
         Err(e) => {
             anstream::eprintln!("Failed to build HTTP client: {}", e);
@@ -358,7 +250,7 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
         .header(CONTENT_TYPE, "application/json")
         .header(
             crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(&ClientTlsConfig::default()).unwrap_or_default(),
+            client_fingerprint_header_value(&tls_config).unwrap_or_default(),
         )
         .body(body_json)
         .send()
@@ -412,7 +304,7 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
             .get(format!("{}/choco/status/{}", base, id))
             .header(
                 crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-                client_fingerprint_header_value(&ClientTlsConfig::default()).unwrap_or_default(),
+                client_fingerprint_header_value(&tls_config).unwrap_or_default(),
             )
             .send()
             .await;

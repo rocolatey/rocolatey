@@ -94,6 +94,29 @@ fn deny_as_rejection_with_status(
     warp::reject::custom(PhaseAuthError { response, status })
 }
 
+fn deny_with_audit(
+    request_id: &str,
+    code: RocoServerDenyCode,
+    message: String,
+    hint: Option<String>,
+    fingerprint: Option<&str>,
+    audit: Option<audit::AuditEvent>,
+) -> warp::Rejection {
+    if let Some(event) = audit {
+        audit::emit_audit_event(&audit::server_audit_log_path(), &event);
+    }
+    warp::reject::custom(PhaseAuthError {
+        response: authorization::build_deny_response(
+            request_id.to_string(),
+            code,
+            message,
+            fingerprint,
+            hint,
+        ),
+        status: StatusCode::FORBIDDEN,
+    })
+}
+
 /// Check authorization for a protected route.
 /// Returns Ok(()) if authorized, Err(warp::Rejection) if unauthorized.
 ///
@@ -114,87 +137,69 @@ fn check_protected_route_auth(
     let server_cert = match std::fs::read(rocolatey_lib::server::default_server_cert_path()) {
         Ok(v) => v,
         Err(err) => {
-            let response = authorization::build_deny_response(
-                request_id.to_string(),
+            return Err(deny_with_audit(
+                request_id,
                 RocoServerDenyCode::ServerTrustMismatch,
                 format!("Server trust material read failed: {}", err),
                 None,
                 None,
-            );
-            return Err(warp::reject::custom(PhaseAuthError {
-                response,
-                status: StatusCode::FORBIDDEN,
-            }));
+                None,
+            ));
         }
     };
 
     match authorization::evaluate_certificate_time_now(&server_cert) {
         Ok(authorization::CertificateTimeStatus::Valid) => {}
         Ok(authorization::CertificateTimeStatus::Expired) => {
-            let response = authorization::build_deny_response(
-                request_id.to_string(),
+            return Err(deny_with_audit(
+                request_id,
                 RocoServerDenyCode::ClientCertificateExpired,
                 "Trust identity has expired. Fail-closed policy denied the request.".to_string(),
-                None,
                 Some("Rotate identity material and restart service before retrying.".to_string()),
-            );
-            audit::emit_audit_event(
-                &audit::server_audit_log_path(),
-                &audit::AuditEvent::new(
-                    audit::AuditEventKind::ExpiryFailure,
-                    "DENY: server certificate expired",
-                )
-                .with_request_id(request_id),
-            );
-            return Err(warp::reject::custom(PhaseAuthError {
-                response,
-                status: StatusCode::FORBIDDEN,
-            }));
+                None,
+                Some(
+                    audit::AuditEvent::new(
+                        audit::AuditEventKind::ExpiryFailure,
+                        "DENY: server certificate expired",
+                    )
+                    .with_request_id(request_id),
+                ),
+            ));
         }
         Ok(authorization::CertificateTimeStatus::TimeSkewExceeded) => {
-            let response = authorization::build_deny_response(
-                request_id.to_string(),
+            return Err(deny_with_audit(
+                request_id,
                 RocoServerDenyCode::TimeSkewExceeded,
                 "Clock skew exceeded 8 minutes. Fail-closed policy denied the request.".to_string(),
-                None,
                 Some(
                     "Check host time synchronization and retry after correcting system clock."
                         .to_string(),
                 ),
-            );
-            audit::emit_audit_event(
-                &audit::server_audit_log_path(),
-                &audit::AuditEvent::new(
-                    audit::AuditEventKind::DenyDecision,
-                    "DENY: clock skew exceeded 8 minutes",
-                )
-                .with_request_id(request_id),
-            );
-            return Err(warp::reject::custom(PhaseAuthError {
-                response,
-                status: StatusCode::FORBIDDEN,
-            }));
+                None,
+                Some(
+                    audit::AuditEvent::new(
+                        audit::AuditEventKind::DenyDecision,
+                        "DENY: clock skew exceeded 8 minutes",
+                    )
+                    .with_request_id(request_id),
+                ),
+            ));
         }
         Err(err) => {
-            let response = authorization::build_deny_response(
-                request_id.to_string(),
+            return Err(deny_with_audit(
+                request_id,
                 RocoServerDenyCode::ClientCertificateInvalid,
                 format!("Certificate validation failed: {}", err),
                 None,
                 None,
-            );
-            audit::emit_audit_event(
-                &audit::server_audit_log_path(),
-                &audit::AuditEvent::new(
-                    audit::AuditEventKind::DenyDecision,
-                    format!("DENY: certificate validation failed: {}", err),
-                )
-                .with_request_id(request_id),
-            );
-            return Err(warp::reject::custom(PhaseAuthError {
-                response,
-                status: StatusCode::FORBIDDEN,
-            }));
+                Some(
+                    audit::AuditEvent::new(
+                        audit::AuditEventKind::DenyDecision,
+                        format!("DENY: certificate validation failed: {}", err),
+                    )
+                    .with_request_id(request_id),
+                ),
+            ));
         }
     }
 
@@ -237,27 +242,22 @@ fn check_protected_route_auth(
                 }
                 Ok(false) => {}
                 Err(err) => {
-                    let response = authorization::build_deny_response(
-                        request_id.to_string(),
+                    return Err(deny_with_audit(
+                        request_id,
                         RocoServerDenyCode::InternalAuthorizationError,
                         format!("Emergency override state invalid: {}", err),
-                        Some(&client_fingerprint),
                         None,
-                    );
-                    audit::emit_audit_event(
-                        &audit::server_audit_log_path(),
-                        &audit::AuditEvent::new(
-                            audit::AuditEventKind::EmergencyOverride,
-                            format!("EMERGENCY TRUST OVERRIDE failed: {}", err),
-                        )
-                        .with_request_id(request_id)
-                        .with_fingerprint(&client_fingerprint)
-                        .with_deny_code("internal_authorization_error"),
-                    );
-                    return Err(warp::reject::custom(PhaseAuthError {
-                        response,
-                        status: StatusCode::FORBIDDEN,
-                    }));
+                        Some(&client_fingerprint),
+                        Some(
+                            audit::AuditEvent::new(
+                                audit::AuditEventKind::EmergencyOverride,
+                                format!("EMERGENCY TRUST OVERRIDE failed: {}", err),
+                            )
+                            .with_request_id(request_id)
+                            .with_fingerprint(&client_fingerprint)
+                            .with_deny_code("internal_authorization_error"),
+                        ),
+                    ));
                 }
             }
         }
@@ -270,25 +270,20 @@ fn check_protected_route_auth(
             );
         }
 
-        let response = authorization::build_deny_response(
-            request_id.to_string(),
+        return Err(deny_with_audit(
+            request_id,
             RocoServerDenyCode::NotEnrolledClient,
             "Server is in empty enrollment mode. No clients are authorized yet.".to_string(),
-            None,
             Some("An administrator must add authorized client fingerprints. Emergency override requires an explicit fingerprint-scoped environment override and is limited to one audited use within a short TTL window.".to_string()),
-        );
-        audit::emit_audit_event(
-            &audit::server_audit_log_path(),
-            &audit::AuditEvent::new(
-                audit::AuditEventKind::DenyDecision,
-                "DENY: server in empty enrollment mode",
-            )
-            .with_request_id(request_id),
-        );
-        return Err(warp::reject::custom(PhaseAuthError {
-            response,
-            status: StatusCode::FORBIDDEN,
-        }));
+            None,
+            Some(
+                audit::AuditEvent::new(
+                    audit::AuditEventKind::DenyDecision,
+                    "DENY: server in empty enrollment mode",
+                )
+                .with_request_id(request_id),
+            ),
+        ));
     }
 
     Ok(())
@@ -326,6 +321,39 @@ fn build_trust_state_response(request_id: String) -> RocoServerTrustStateRespons
     }
 }
 
+/// Common protected-route extractors: emergency fingerprint hint and request id.
+fn protected_auth(
+) -> impl Filter<Extract = (Option<String>, String), Error = warp::Rejection> + Clone {
+    warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER)
+        .and(with_request_id())
+}
+
+fn json_ok<T: serde::Serialize>(
+    value: T,
+    status: StatusCode,
+) -> Result<impl warp::Reply, warp::Rejection> {
+    Ok(warp::reply::with_status(warp::reply::json(&value), status))
+}
+
+fn internal_error(request_id: &str, err: impl std::fmt::Display) -> warp::Rejection {
+    deny_as_rejection(
+        request_id,
+        RocoServerDenyCode::InternalAuthorizationError,
+        format!("Error: {}", err),
+        None,
+    )
+}
+
+fn json_result<T: serde::Serialize, E: std::fmt::Display>(
+    request_id: &str,
+    result: Result<T, E>,
+) -> Result<impl warp::Reply, warp::Rejection> {
+    match result {
+        Ok(value) => json_ok(value, StatusCode::OK),
+        Err(err) => Err(internal_error(request_id, err)),
+    }
+}
+
 pub(crate) fn create_warp_filter(
 ) -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
     let api_base = warp::path("rocolatey");
@@ -337,29 +365,20 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("local" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-                match get_local_packages("all") {
-                    Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                        warp::reply::json(&RocoServerPackagesResponse {
+                json_result(
+                    &request_id,
+                    get_local_packages("all").map(|(data, total_count)| {
+                        RocoServerPackagesResponse {
                             schema_version: ROCO_SERVER_SCHEMA_VERSION,
                             total_count: Some(total_count),
                             data,
-                        }),
-                        StatusCode::OK,
-                    )),
-                    Err(err) => Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Error: {}", err),
-                        None,
-                    )),
-                }
+                        }
+                    }),
+                )
             },
         );
 
@@ -368,31 +387,22 @@ pub(crate) fn create_warp_filter(
         .and(warp::path::end())
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |req: RocoServerListRequest,
              client_fingerprint_hint: Option<String>,
              request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-                match get_local_packages(&req.filter) {
-                    Ok((data, total_count)) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                        warp::reply::json(&RocoServerPackagesResponse {
+                json_result(
+                    &request_id,
+                    get_local_packages(&req.filter).map(|(data, total_count)| {
+                        RocoServerPackagesResponse {
                             schema_version: ROCO_SERVER_SCHEMA_VERSION,
                             total_count: Some(total_count),
                             data,
-                        }),
-                        StatusCode::OK,
-                    )),
-                    Err(err) => Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Error: {}", err),
-                        None,
-                    )),
-                }
+                        }
+                    }),
+                )
             },
         );
 
@@ -400,29 +410,18 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("bad" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-                match get_local_bad_packages() {
-                    Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                        warp::reply::json(&RocoServerPackagesResponse {
-                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                            total_count: Some(data.len()),
-                            data,
-                        }),
-                        StatusCode::OK,
-                    )),
-                    Err(err) => Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Error: {}", err),
-                        None,
-                    )),
-                }
+                json_result(
+                    &request_id,
+                    get_local_bad_packages().map(|data| RocoServerPackagesResponse {
+                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                        total_count: Some(data.len()),
+                        data,
+                    }),
+                )
             },
         );
 
@@ -430,28 +429,17 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("source" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-                match get_choco_sources() {
-                    Ok(data) => Ok::<_, warp::Rejection>(warp::reply::with_status(
-                        warp::reply::json(&RocoServerFeedsResponse {
-                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                            data,
-                        }),
-                        StatusCode::OK,
-                    )),
-                    Err(err) => Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Error: {}", err),
-                        None,
-                    )),
-                }
+                json_result(
+                    &request_id,
+                    get_choco_sources().map(|data| RocoServerFeedsResponse {
+                        schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                        data,
+                    }),
+                )
             },
         );
 
@@ -459,10 +447,7 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("trust" / "state" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
@@ -473,10 +458,7 @@ pub(crate) fn create_warp_filter(
     let outdated = api_base
         .and(warp::path("outdated"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| {
                 req_outdated(false, false, client_fingerprint_hint, request_id)
@@ -486,10 +468,7 @@ pub(crate) fn create_warp_filter(
     let outdated_r = api_base
         .and(warp::path!("outdated" / "r"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| {
                 req_outdated(true, false, client_fingerprint_hint, request_id)
@@ -499,10 +478,7 @@ pub(crate) fn create_warp_filter(
     let outdated_l = api_base
         .and(warp::path!("outdated" / "l"))
         .and(warp::path::end())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| {
                 req_outdated(false, true, client_fingerprint_hint, request_id)
@@ -513,10 +489,7 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("outdated" / "json"))
         .and(warp::path::end())
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |client_fingerprint_hint: Option<String>, request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
@@ -560,10 +533,7 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("local" / "deptree" / "json"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |req: RocoServerListRequest,
              client_fingerprint_hint: Option<String>,
@@ -580,36 +550,25 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("search" / "json"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and_then(
             |req: RocoServerSearchRequest,
              client_fingerprint_hint: Option<String>,
              request_id: String| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
                 let terms: Vec<&str> = req.terms.iter().map(|s| s.as_str()).collect();
-                match find_packages(&terms, false, req.prerelease).await {
-                    Ok(map) => {
+                let result = find_packages(&terms, false, req.prerelease)
+                    .await
+                    .map(|map| {
                         let mut pkgs: Vec<_> = map.into_values().collect();
                         pkgs.sort_by_key(|a| a.id.to_lowercase());
-                        Ok::<_, warp::Rejection>(warp::reply::with_status(
-                            warp::reply::json(&RocoServerPackagesResponse {
-                                schema_version: ROCO_SERVER_SCHEMA_VERSION,
-                                total_count: Some(pkgs.len()),
-                                data: pkgs,
-                            }),
-                            StatusCode::OK,
-                        ))
-                    }
-                    Err(err) => Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Error: {}", err),
-                        None,
-                    )),
-                }
+                        RocoServerPackagesResponse {
+                            schema_version: ROCO_SERVER_SCHEMA_VERSION,
+                            total_count: Some(pkgs.len()),
+                            data: pkgs,
+                        }
+                    });
+                json_result(&request_id, result)
             },
         );
 
@@ -617,10 +576,7 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("choco"))
         .and(warp::post())
         .and(warp::body::json())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and(store_filter.clone())
         .and_then(
             |cmd: RocoServerChocoCommandRequest,
@@ -676,10 +632,7 @@ pub(crate) fn create_warp_filter(
     let status_get = api_base
         .and(warp::path!("choco" / "status" / String))
         .and(warp::get())
-        .and(warp::header::optional::<String>(
-            authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-        ))
-        .and(with_request_id())
+        .and(protected_auth())
         .and(store_filter.clone())
         .and_then(
             move |id_str: String,

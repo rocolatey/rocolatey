@@ -37,6 +37,9 @@ function Stop-RocoService {
 	Write-Host "Service '$serviceName' installed. Attempting to stop..."
 	try {
 		& sc.exe stop $serviceName > $null 2>&1
+		if ($LASTEXITCODE -ne 0) {
+			Write-Warning "Failed to send stop command to service '$serviceName' (exit code $LASTEXITCODE)."
+		}
 	}
 	catch {
 		Write-Warning "Failed to send stop command to service '$serviceName': $_"
@@ -45,7 +48,8 @@ function Stop-RocoService {
 	for ($i = 0; $i -lt 15; $i++) {
 		Start-Sleep -Seconds 1
 		$out = & sc.exe query $serviceName 2>$null
-		if ($out -match 'STATE\s*:\s*\d+\s+STOPPED') {
+		# Numeric state 1 == STOPPED is culture-independent (sc.exe state words can be localized).
+		if ($LASTEXITCODE -eq 0 -and $out -match 'STATE\s*:\s*1\b') {
 			Write-Host "Service '$serviceName' stopped."
 			return
 		}
@@ -64,7 +68,7 @@ function Resolve-RocoExecutable {
 
 	# When run from the server crate folder in a source checkout, fall back to
 	# the local cargo build output.
-	$repoRoot = Split-Path $PSScriptRoot -Parent
+	$repoRoot = Split-Path $ToolsPath -Parent
 	foreach ($buildProfile in @('release', 'debug')) {
 		$candidate = Join-Path $repoRoot "target\$buildProfile\$Name"
 		if (Test-Path $candidate) {
@@ -85,7 +89,12 @@ switch ($Action) {
 			Write-Host "Deleting service '$serviceName'..."
 			try {
 				& sc.exe delete $serviceName > $null 2>&1
-				Write-Host "Service '$serviceName' deletion requested."
+				if ($LASTEXITCODE -ne 0) {
+					Write-Warning "Failed to delete service '$serviceName' (exit code $LASTEXITCODE)."
+				}
+				else {
+					Write-Host "Service '$serviceName' deletion requested."
+				}
 			}
 			catch {
 				Write-Warning "Failed to delete service '$serviceName': $_"
@@ -93,50 +102,29 @@ switch ($Action) {
 		}
 	}
 	'Install' {
-		$serverExe = Resolve-RocoExecutable 'rocolatey-server.exe'
-		if (-not $serverExe) {
+		# Single owner for service creation, local trust bootstrap, and start:
+		# `roco.exe server --bootstrap-server-setup` handles all three.
+		$rocoExe = Resolve-RocoExecutable 'roco.exe'
+		if (-not $rocoExe) {
+			throw "roco.exe not found in '$ToolsPath' or in target\release / target\debug."
+		}
+		if (-not (Resolve-RocoExecutable 'rocolatey-server.exe')) {
 			throw "rocolatey-server.exe not found in '$ToolsPath' or in target\release / target\debug."
 		}
 
-		Write-Host "Found rocolatey-server.exe at $serverExe. Installing Windows service '$serviceName'..."
-		$serviceCreated = $false
+		$env:ROCO_TOOLS_PATH = $ToolsPath
 		try {
-			# prefer sc.exe for maximum compatibility
-			$binPathQuoted = '"' + $serverExe + '"'
-			if (-not (Test-RocoService)) {
-				Write-Host "Creating service '$serviceName' pointing to $serverExe"
-				& sc.exe create $serviceName binPath= $binPathQuoted DisplayName= '"Rocolatey-Server"' start= auto
-				if ($LASTEXITCODE -ne 0) {
-					throw "sc.exe create failed with exit code $LASTEXITCODE."
-				}
-				$serviceCreated = $true
-				Write-Host "Service '$serviceName' created."
-			}
-			else {
-				Write-Host "Service '$serviceName' already exists; skipping installation."
-			}
-
-			$rocoExe = Resolve-RocoExecutable 'roco.exe'
-			if ($rocoExe) {
-				Write-Host 'Bootstrapping installer-account scoped local key exchange...'
-				& $rocoExe server --bootstrap-local-trust
-				if ($LASTEXITCODE -ne 0) {
-					throw "Local key exchange bootstrap failed. Run 'roco server --bootstrap-local-trust' manually and retry."
-				}
-				Write-Host 'Local key exchange bootstrap completed.'
-			}
-			else {
-				Write-Warning 'roco.exe not found; skipping local key exchange bootstrap.'
-			}
-
-			if ($serviceCreated) {
-				& sc.exe start $serviceName > $null 2>&1
-				Write-Host "Service '$serviceName' started."
+			& $rocoExe server --bootstrap-server-setup
+			if ($LASTEXITCODE -ne 0) {
+				throw "roco server --bootstrap-server-setup failed with exit code $LASTEXITCODE."
 			}
 		}
 		catch {
 			Write-Error "Failed to configure service '$serviceName' and local trust bootstrap: $_"
 			throw
+		}
+		finally {
+			Remove-Item Env:ROCO_TOOLS_PATH -ErrorAction SilentlyContinue
 		}
 	}
 }

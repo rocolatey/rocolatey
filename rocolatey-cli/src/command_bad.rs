@@ -3,8 +3,7 @@ use rocolatey_lib::roco::Package;
 use rocolatey_lib::server::RocoServerPackagesResponse;
 
 use crate::output_style;
-use crate::server_contract::validate_schema_version;
-use crate::server_deny::print_deny_if_present;
+use crate::remote_output::{fetch_and_render, RemoteMethod, RemoteRequest};
 
 pub async fn bad(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -22,69 +21,38 @@ pub async fn bad(matches: &clap::ArgMatches) {
 
 async fn bad_remote(limitoutput: bool, json: bool) {
     // Always fetch structured JSON from server; use the shared local renderer for output.
-    let res = rocolatey_lib::roco::roco_server::run_on_server_simple_get("/bad/json", "{}").await;
-
-    match res {
-        Some(s) => {
-            if print_deny_if_present("/bad/json", &s) {
-                return;
-            }
-            if json {
-                anstream::println!("{}", s);
-                return;
-            }
-            match serde_json::from_str::<RocoServerPackagesResponse>(&s) {
-                Ok(response) => {
-                    if let Err(err) = validate_schema_version(response.schema_version, "/bad/json")
-                    {
-                        anstream::eprintln!("{}", err);
-                        return;
-                    }
-                    let packages = response.data;
-                    let mode = if limitoutput {
-                        output_style::ColorMode::Never
-                    } else {
-                        output_style::current()
-                    };
-                    anstream::print!("{}", render_bad_output(&packages, limitoutput, mode));
-                }
-                Err(e) => {
-                    anstream::eprintln!("Error parsing bad-packages response from server: {}", e)
-                }
-            }
-        }
-        None => anstream::eprintln!("Error fetching bad packages from server"),
-    }
+    fetch_and_render::<RocoServerPackagesResponse, _>(
+        RemoteRequest {
+            endpoint: "/bad/json",
+            body: "{}".to_string(),
+            method: RemoteMethod::Get,
+            json,
+            fetch_error: "Error fetching bad packages from server",
+            parse_error: "Error parsing bad-packages response from server",
+        },
+        |response| {
+            render_bad_output(
+                &response.data,
+                limitoutput,
+                output_style::mode_for_limitoutput(limitoutput),
+            )
+        },
+    )
+    .await;
 }
 
 fn bad_local(r: bool, json: bool) {
     let packages = get_local_bad_packages().unwrap();
 
     if json {
-        match serde_json::to_string(&packages) {
-            Ok(s) => {
-                anstream::println!("{}", s);
-            }
-            Err(e) => anstream::eprintln!("Error converting to JSON: {}", e),
-        }
+        output_style::print_json(&packages);
         return;
     }
 
-    let mode = if r {
-        output_style::ColorMode::Never
-    } else {
-        output_style::current()
-    };
-
-    anstream::print!("{}", render_bad_output(&packages, r, mode));
-}
-
-fn render_version_token(version: &str, mode: output_style::ColorMode) -> String {
-    if version.contains('-') {
-        output_style::version_prerelease(version, mode)
-    } else {
-        output_style::version_stable(version, mode)
-    }
+    anstream::print!(
+        "{}",
+        render_bad_output(&packages, r, output_style::mode_for_limitoutput(r))
+    );
 }
 
 fn render_bad_output(
@@ -92,27 +60,12 @@ fn render_bad_output(
     limit_output: bool,
     mode: output_style::ColorMode,
 ) -> String {
-    let mut res = String::new();
-    let sep = if limit_output { "|" } else { " " };
-    let num_packages = packages.len();
-
-    for (i, p) in packages.iter().enumerate() {
-        let version_token = render_version_token(p.version(), mode);
-        let row = format!("{}{}{}", p.id(), sep, version_token);
-        res.push_str(&output_style::package(&row, mode));
-        if i < (num_packages - 1) {
-            res.push_str("\r\n");
-        }
-    }
-
-    if !limit_output {
-        res.push_str(&format!(
-            "\r\n{}",
-            output_style::info(&format!("{} packages in lib-bad.", num_packages), mode)
-        ));
-    }
-
-    res
+    output_style::render_package_rows(
+        packages,
+        limit_output,
+        mode,
+        Some(&format!("{} packages in lib-bad.", packages.len())),
+    )
 }
 
 #[cfg(test)]
