@@ -3,6 +3,8 @@
 
 use clap::{Arg, Command};
 mod authorized_keys_runtime;
+mod jobs;
+mod server_auth;
 mod serverimpl;
 mod tls;
 
@@ -258,7 +260,7 @@ async fn run_server(bind_addr: &str, bind_port: u16) {
         }
     };
     auth_runtime.start_watcher();
-    serverimpl::install_authorization_runtime(auth_runtime);
+    server_auth::install_authorization_runtime(auth_runtime);
 
     // Check if we're in the overlap window and start renewal server if so
     match rocolatey_lib::bootstrap::check_overlap_window(&tls_config) {
@@ -506,7 +508,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                     authorized_keys_runtime::AuthorizedKeysRuntime::from_file(&tls_config.authorized_keys_path)
                 {
                     auth_runtime.start_watcher();
-                    serverimpl::install_authorization_runtime(auth_runtime);
+                    server_auth::install_authorization_runtime(auth_runtime);
                 } else {
                     eprintln!(
                         "[HIGH] service startup could not initialize authorized_keys watcher runtime. Failing closed."

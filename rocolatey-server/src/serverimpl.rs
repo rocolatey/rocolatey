@@ -1,30 +1,25 @@
 // Copyright (c) 2026 Manfred Wallner
 // SPDX-License-Identifier: BUSL-1.1
 
-use chrono::Utc;
-use std::sync::OnceLock;
+use chrono::Local;
 use uuid::Uuid;
 use warp::http::StatusCode;
 use warp::Filter;
 
-use chrono::Local;
-use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::RwLock;
-
-use crate::authorized_keys_runtime::AuthorizedKeysRuntime;
-
+use crate::jobs::{enqueue_choco_command, job_store_filter, new_job_store, JobStore};
+use crate::server_auth::{
+    build_trust_state_response, check_protected_route_auth, deny_as_rejection_with_status,
+    handle_phase_auth_rejection, json_ok, json_result, protected_auth,
+};
 use rocolatey_lib::roco::{
     get_choco_sources,
     local::{get_dependency_tree_nodes, get_local_bad_packages, get_local_packages},
     remote::{find_packages, get_outdated_packages, get_outdated_packages_text},
 };
 use rocolatey_lib::server::audit;
-use rocolatey_lib::server::authorization;
-use rocolatey_lib::server::JobState;
-use rocolatey_lib::server::JobStatus;
 use rocolatey_lib::server::RocoServerChocoCommandRequest;
 use rocolatey_lib::server::RocoServerDenyCode;
+#[cfg(test)]
 use rocolatey_lib::server::RocoServerDenyResponse;
 use rocolatey_lib::server::RocoServerDependencyTreeResponse;
 use rocolatey_lib::server::RocoServerFeedsResponse;
@@ -33,333 +28,15 @@ use rocolatey_lib::server::RocoServerOutdatedRequest;
 use rocolatey_lib::server::RocoServerOutdatedResponse;
 use rocolatey_lib::server::RocoServerPackagesResponse;
 use rocolatey_lib::server::RocoServerSearchRequest;
-use rocolatey_lib::server::RocoServerTrustMode;
 use rocolatey_lib::server::RocoServerTrustRenewResponse;
-use rocolatey_lib::server::RocoServerTrustStateResponse;
 use rocolatey_lib::server::ROCO_SERVER_SCHEMA_VERSION;
-
-pub type JobStore = Arc<RwLock<HashMap<Uuid, JobState>>>;
-
-static AUTH_RUNTIME: OnceLock<AuthorizedKeysRuntime> = OnceLock::new();
-
-pub(crate) fn install_authorization_runtime(runtime: AuthorizedKeysRuntime) {
-    let _ = AUTH_RUNTIME.set(runtime);
-}
-
-fn get_authorization_runtime() -> AuthorizedKeysRuntime {
-    AUTH_RUNTIME.get().cloned().unwrap_or_else(|| {
-        let default_path = rocolatey_lib::server::default_server_authorized_keys_path();
-        AuthorizedKeysRuntime::from_file(&default_path)
-            .unwrap_or_else(|_| AuthorizedKeysRuntime::empty_unhealthy(&default_path))
-    })
-}
-
-fn new_request_id() -> String {
-    Uuid::new_v4().to_string()
-}
-
-fn with_request_id() -> impl Filter<Extract = (String,), Error = std::convert::Infallible> + Clone {
-    warp::any().map(new_request_id)
-}
-
-fn deny_as_rejection(
-    request_id: &str,
-    code: RocoServerDenyCode,
-    message: String,
-    enrollment_hint: Option<String>,
-) -> warp::Rejection {
-    deny_as_rejection_with_status(
-        request_id,
-        code,
-        message,
-        enrollment_hint,
-        StatusCode::FORBIDDEN,
-    )
-}
-
-fn deny_as_rejection_with_status(
-    request_id: &str,
-    code: RocoServerDenyCode,
-    message: String,
-    enrollment_hint: Option<String>,
-    status: StatusCode,
-) -> warp::Rejection {
-    let response = authorization::build_deny_response(
-        request_id.to_string(),
-        code,
-        message,
-        None,
-        enrollment_hint,
-    );
-    warp::reject::custom(PhaseAuthError { response, status })
-}
-
-fn deny_with_audit(
-    request_id: &str,
-    code: RocoServerDenyCode,
-    message: String,
-    hint: Option<String>,
-    fingerprint: Option<&str>,
-    audit: Option<audit::AuditEvent>,
-) -> warp::Rejection {
-    if let Some(event) = audit {
-        audit::emit_audit_event(&audit::server_audit_log_path(), &event);
-    }
-    warp::reject::custom(PhaseAuthError {
-        response: authorization::build_deny_response(
-            request_id.to_string(),
-            code,
-            message,
-            fingerprint,
-            hint,
-        ),
-        status: StatusCode::FORBIDDEN,
-    })
-}
-
-/// Check authorization for a protected route.
-/// Returns Ok(()) if authorized, Err(warp::Rejection) if unauthorized.
-///
-/// Phase 5 behavior is fail-closed:
-/// - trust identity time validity is enforced,
-/// - watcher health is observable and alerts on fault,
-/// - empty enrollment mode denies unless explicit emergency override is enabled.
-fn check_protected_route_auth(
-    request_id: &str,
-    client_fingerprint_hint: Option<String>,
-) -> Result<(), warp::Rejection> {
-    if cfg!(test) {
-        return Ok(());
-    }
-
-    let auth_runtime = get_authorization_runtime();
-
-    let server_cert = match std::fs::read(rocolatey_lib::server::default_server_cert_path()) {
-        Ok(v) => v,
-        Err(err) => {
-            return Err(deny_with_audit(
-                request_id,
-                RocoServerDenyCode::ServerTrustMismatch,
-                format!("Server trust material read failed: {}", err),
-                None,
-                None,
-                None,
-            ));
-        }
-    };
-
-    match authorization::evaluate_certificate_time_now(&server_cert) {
-        Ok(authorization::CertificateTimeStatus::Valid) => {}
-        Ok(authorization::CertificateTimeStatus::Expired) => {
-            return Err(deny_with_audit(
-                request_id,
-                RocoServerDenyCode::ClientCertificateExpired,
-                "Trust identity has expired. Fail-closed policy denied the request.".to_string(),
-                Some("Rotate identity material and restart service before retrying.".to_string()),
-                None,
-                Some(
-                    audit::AuditEvent::new(
-                        audit::AuditEventKind::ExpiryFailure,
-                        "DENY: server certificate expired",
-                    )
-                    .with_request_id(request_id),
-                ),
-            ));
-        }
-        Ok(authorization::CertificateTimeStatus::TimeSkewExceeded) => {
-            return Err(deny_with_audit(
-                request_id,
-                RocoServerDenyCode::TimeSkewExceeded,
-                "Clock skew exceeded 8 minutes. Fail-closed policy denied the request.".to_string(),
-                Some(
-                    "Check host time synchronization and retry after correcting system clock."
-                        .to_string(),
-                ),
-                None,
-                Some(
-                    audit::AuditEvent::new(
-                        audit::AuditEventKind::DenyDecision,
-                        "DENY: clock skew exceeded 8 minutes",
-                    )
-                    .with_request_id(request_id),
-                ),
-            ));
-        }
-        Err(err) => {
-            return Err(deny_with_audit(
-                request_id,
-                RocoServerDenyCode::ClientCertificateInvalid,
-                format!("Certificate validation failed: {}", err),
-                None,
-                None,
-                Some(
-                    audit::AuditEvent::new(
-                        audit::AuditEventKind::DenyDecision,
-                        format!("DENY: certificate validation failed: {}", err),
-                    )
-                    .with_request_id(request_id),
-                ),
-            ));
-        }
-    }
-
-    if !auth_runtime.watcher_healthy() {
-        eprintln!(
-            "[HIGH] authorized_keys watcher unhealthy. Operating with last known good key set. request_id={}",
-            request_id
-        );
-    }
-
-    if auth_runtime.authorized_key_count() == 0 {
-        if let Some(client_fingerprint) = client_fingerprint_hint {
-            let override_path =
-                rocolatey_lib::server::ServerTlsConfig::default().emergency_override_path();
-            match authorization::consume_emergency_override(
-                &override_path,
-                &client_fingerprint,
-                request_id,
-                Utc::now(),
-            ) {
-                Ok(true) => {
-                    eprintln!(
-                        "[HIGH][AUDIT] emergency trust override accepted. request_id={} fingerprint={}",
-                        request_id,
-                        authorization::short_fingerprint(&client_fingerprint)
-                    );
-                    audit::emit_audit_event(
-                        &audit::server_audit_log_path(),
-                        &audit::AuditEvent::new(
-                            audit::AuditEventKind::EmergencyOverride,
-                            format!(
-                                "EMERGENCY TRUST OVERRIDE accepted for fingerprint {}",
-                                authorization::short_fingerprint(&client_fingerprint)
-                            ),
-                        )
-                        .with_request_id(request_id)
-                        .with_fingerprint(&client_fingerprint),
-                    );
-                    return Ok(());
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    return Err(deny_with_audit(
-                        request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Emergency override state invalid: {}", err),
-                        None,
-                        Some(&client_fingerprint),
-                        Some(
-                            audit::AuditEvent::new(
-                                audit::AuditEventKind::EmergencyOverride,
-                                format!("EMERGENCY TRUST OVERRIDE failed: {}", err),
-                            )
-                            .with_request_id(request_id)
-                            .with_fingerprint(&client_fingerprint)
-                            .with_deny_code("internal_authorization_error"),
-                        ),
-                    ));
-                }
-            }
-        }
-
-        if authorization::emergency_trust_override_enabled() {
-            eprintln!(
-                "[HIGH][AUDIT] emergency trust override configured but fingerprint hint missing. request_id={} env_var={}",
-                request_id,
-                authorization::EMERGENCY_TRUST_OVERRIDE_ENV
-            );
-        }
-
-        return Err(deny_with_audit(
-            request_id,
-            RocoServerDenyCode::NotEnrolledClient,
-            "Server is in empty enrollment mode. No clients are authorized yet.".to_string(),
-            Some("An administrator must add authorized client fingerprints. Emergency override requires an explicit fingerprint-scoped environment override and is limited to one audited use within a short TTL window.".to_string()),
-            None,
-            Some(
-                audit::AuditEvent::new(
-                    audit::AuditEventKind::DenyDecision,
-                    "DENY: server in empty enrollment mode",
-                )
-                .with_request_id(request_id),
-            ),
-        ));
-    }
-
-    Ok(())
-}
-
-/// Custom rejection type for Phase 4 authorization errors
-#[derive(Debug)]
-struct PhaseAuthError {
-    response: RocoServerDenyResponse,
-    status: StatusCode,
-}
-
-impl warp::reject::Reject for PhaseAuthError {}
-
-fn build_trust_state_response(request_id: String) -> RocoServerTrustStateResponse {
-    let auth_runtime = get_authorization_runtime();
-    let server_key_present = rocolatey_lib::server::default_server_key_path().exists();
-    let server_cert_present = rocolatey_lib::server::default_server_cert_path().exists();
-    let authorized_key_count = auth_runtime.authorized_key_count();
-    let trust_mode = if authorized_key_count == 0 {
-        RocoServerTrustMode::EmptyEnrollment
-    } else {
-        RocoServerTrustMode::Enforced
-    };
-
-    RocoServerTrustStateResponse {
-        schema_version: ROCO_SERVER_SCHEMA_VERSION,
-        request_id,
-        trust_mode,
-        server_key_present,
-        server_cert_present,
-        authorized_key_count,
-        authorized_keys_watcher_healthy: auth_runtime.watcher_healthy(),
-        emergency_override_active: authorization::emergency_trust_override_enabled(),
-    }
-}
-
-/// Common protected-route extractors: emergency fingerprint hint and request id.
-fn protected_auth(
-) -> impl Filter<Extract = (Option<String>, String), Error = warp::Rejection> + Clone {
-    warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER)
-        .and(with_request_id())
-}
-
-fn json_ok<T: serde::Serialize>(
-    value: T,
-    status: StatusCode,
-) -> Result<impl warp::Reply, warp::Rejection> {
-    Ok(warp::reply::with_status(warp::reply::json(&value), status))
-}
-
-fn internal_error(request_id: &str, err: impl std::fmt::Display) -> warp::Rejection {
-    deny_as_rejection(
-        request_id,
-        RocoServerDenyCode::InternalAuthorizationError,
-        format!("Error: {}", err),
-        None,
-    )
-}
-
-fn json_result<T: serde::Serialize, E: std::fmt::Display>(
-    request_id: &str,
-    result: Result<T, E>,
-) -> Result<impl warp::Reply, warp::Rejection> {
-    match result {
-        Ok(value) => json_ok(value, StatusCode::OK),
-        Err(err) => Err(internal_error(request_id, err)),
-    }
-}
 
 pub(crate) fn create_warp_filter(
 ) -> impl Filter<Extract = impl warp::Reply, Error = warp::Rejection> + Clone {
     let api_base = warp::path("rocolatey");
     // job store for background choco commands
-    let store: JobStore = Arc::new(RwLock::new(HashMap::new()));
-    let store_filter = warp::any().map(move || store.clone());
+    let store = new_job_store();
+    let store_filter = job_store_filter(store.clone());
 
     let local_json = api_base
         .and(warp::path!("local" / "json"))
@@ -505,10 +182,7 @@ pub(crate) fn create_warp_filter(
             .and(warp::path::end())
             .and(warp::post())
             .and(warp::body::json())
-            .and(warp::header::optional::<String>(
-                authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            ))
-            .and(with_request_id())
+            .and(protected_auth())
             .and_then(
                 |req: RocoServerOutdatedRequest,
                  client_fingerprint_hint: Option<String>,
@@ -583,49 +257,10 @@ pub(crate) fn create_warp_filter(
              client_fingerprint_hint: Option<String>,
              request_id: String,
              store: JobStore| async move {
-                // Check authorization for protected route
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
-
-                let allowed_commands = [
-                    "install",
-                    "upgrade",
-                    "uninstall",
-                    "list",
-                    "search",
-                    "info",
-                    "outdated",
-                ];
-
-                if !allowed_commands.contains(&cmd.command.as_str()) {
-                    return Err(deny_as_rejection(
-                        &request_id,
-                        RocoServerDenyCode::ForbiddenOperation,
-                        format!("Forbidden choco command: {}", cmd.command),
-                        None,
-                    ));
-                }
-
-                let id = Uuid::new_v4();
-                let job = JobState {
-                    id,
-                    status: JobStatus::Pending,
-                    created_at: std::time::SystemTime::now(),
-                    logs: Vec::new(),
-                };
-
-                {
-                    let mut map = store.write().await;
-                    map.insert(id, job.clone());
-                }
-
-                tokio::spawn(run_choco_background(id, cmd, store.clone()));
-
-                // return 202 with lookup id
+                let id = enqueue_choco_command(cmd, &store, &request_id).await?;
                 let body = serde_json::json!({ "id": id.to_string(), "status": "accepted" });
-                Ok::<_, warp::Rejection>(warp::reply::with_status(
-                    warp::reply::json(&body),
-                    warp::http::StatusCode::ACCEPTED,
-                ))
+                json_ok(body, StatusCode::ACCEPTED)
             },
         );
 
@@ -633,12 +268,12 @@ pub(crate) fn create_warp_filter(
         .and(warp::path!("choco" / "status" / String))
         .and(warp::get())
         .and(protected_auth())
-        .and(store_filter.clone())
+        .and(store_filter)
         .and_then(
-            move |id_str: String,
-                  client_fingerprint_hint: Option<String>,
-                  request_id: String,
-                  store: JobStore| async move {
+            |id_str: String,
+             client_fingerprint_hint: Option<String>,
+             request_id: String,
+             store: JobStore| async move {
                 check_protected_route_auth(&request_id, client_fingerprint_hint)?;
                 match Uuid::parse_str(&id_str) {
                     Ok(id) => {
@@ -698,19 +333,6 @@ pub(crate) fn create_warp_filter(
         .with(warp::log("rocolatey_server"))
 }
 
-/// Handle PhaseAuthError rejections and convert them to HTTP responses
-async fn handle_phase_auth_rejection(
-    err: warp::Rejection,
-) -> Result<impl warp::Reply, warp::Rejection> {
-    if let Some(auth_err) = err.find::<PhaseAuthError>() {
-        return Ok(warp::reply::with_status(
-            warp::reply::json(&auth_err.response),
-            auth_err.status,
-        ));
-    }
-    Err(err)
-}
-
 /// Build the renewal-only warp filter served on the old cert during overlap window.
 pub(crate) fn create_renewal_filter(
     new_cert_pem: String,
@@ -767,136 +389,6 @@ async fn req_outdated(
     Ok(result)
 }
 
-async fn run_choco_background(id: Uuid, cmd: RocoServerChocoCommandRequest, store: JobStore) {
-    // mark Running
-    {
-        let mut map = store.write().await;
-        if let Some(job) = map.get_mut(&id) {
-            job.status = JobStatus::Running;
-            /*
-            job.logs.push(format!(
-                "Started at {}",
-                Local::now().format("%Y-%m-%d %H:%M:%S")
-            ));
-            */
-            println!(" - Started job {}: {:?} {:?}", id, cmd.command, cmd.args);
-        }
-    }
-
-    // spawn process and stream stdout/stderr linewise into job.logs
-    use std::process::Stdio;
-    use tokio::process::Command as TokioCommand;
-
-    let mut child = match TokioCommand::new("choco.exe")
-        .arg(&cmd.command)
-        .args(&cmd.args)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(c) => c,
-        Err(e) => {
-            let mut map = store.write().await;
-            if let Some(job) = map.get_mut(&id) {
-                job.status = JobStatus::Failed {
-                    error: format!("spawn error: {}", e),
-                };
-                job.logs.push(format!("spawn error: {}", e));
-            }
-            return;
-        }
-    };
-
-    // merge stdout and stderr reading tasks (simple approach: read both concurrently)
-    let mut readers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        readers.push(tokio::spawn(read_stream_into_logs(
-            stdout,
-            id,
-            store.clone(),
-            "", // "stdout",
-        )));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        readers.push(tokio::spawn(read_stream_into_logs(
-            stderr,
-            id,
-            store.clone(),
-            "", // "stderr",
-        )));
-    }
-
-    // wait for child to exit
-    let status = child.wait().await;
-
-    // wait for readers to finish
-    for r in readers {
-        let _ = r.await;
-    }
-
-    match status {
-        Ok(s) => {
-            let code = s.code().unwrap_or(-1);
-            let mut map = store.write().await;
-            if let Some(job) = map.get_mut(&id) {
-                job.status = JobStatus::Completed { exit_code: code };
-                // job.logs.push(format!("Process exited with code {}", code));
-            }
-        }
-        Err(e) => {
-            let mut map = store.write().await;
-            if let Some(job) = map.get_mut(&id) {
-                job.status = JobStatus::Failed {
-                    error: format!("wait error: {}", e),
-                };
-                job.logs.push(format!("wait error: {}", e));
-            }
-        }
-    }
-}
-
-// helper to read stdout/stderr lines and append to job logs
-async fn read_stream_into_logs<R: tokio::io::AsyncRead + Unpin + Send + 'static>(
-    stream: R,
-    id: Uuid,
-    store: JobStore,
-    label: &str,
-) {
-    let mut reader = tokio::io::BufReader::new(stream);
-    loop {
-        let mut buf = Vec::new();
-        match tokio::io::AsyncBufReadExt::read_until(&mut reader, b'\n', &mut buf).await {
-            Ok(0) => break, // stream closed
-            Ok(_) => {
-                // convert bytes to string, replacing invalid UTF-8 sequences
-                let s = String::from_utf8_lossy(&buf);
-                let line = s.trim_end_matches(['\n', '\r']);
-
-                let mut map = store.write().await;
-                if let Some(job) = map.get_mut(&id) {
-                    let entry = if label.is_empty() {
-                        line.to_string()
-                    } else {
-                        format!("[{}] {}", label, line)
-                    };
-
-                    job.logs.push(entry);
-                    if job.logs.len() > 1000 {
-                        job.logs.drain(0..(job.logs.len() - 1000));
-                    }
-                }
-            }
-            Err(e) => {
-                let mut map = store.write().await;
-                if let Some(job) = map.get_mut(&id) {
-                    job.logs.push(format!("stream read error: {}", e));
-                }
-                break;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -913,7 +405,6 @@ mod tests {
             .await;
 
         assert_eq!(response.status(), 200);
-        // assert!(std::str::from_utf8(response.body()).unwrap().contains("outdated packages"));
     }
 
     #[tokio::test]
@@ -927,7 +418,6 @@ mod tests {
             .await;
 
         assert_eq!(response.status(), 404);
-        // assert!(std::str::from_utf8(response.body()).unwrap().contains("Not Found"));
     }
 
     #[tokio::test]
