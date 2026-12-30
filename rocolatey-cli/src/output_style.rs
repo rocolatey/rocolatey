@@ -29,6 +29,33 @@ impl ColorMode {
             ColorMode::Auto => stdout_is_tty,
         }
     }
+
+    /// Resolve `ColorMode` from parsed CLI matches.
+    /// CLI flag > NO_COLOR env var > CLICOLOR_FORCE env var > Auto.
+    fn from_matches(matches: &clap::ArgMatches) -> Self {
+        if let Some(val) = matches.get_one::<String>("color") {
+            match val.to_ascii_lowercase().as_str() {
+                "always" => return ColorMode::Always,
+                "never" => return ColorMode::Never,
+                _ => return ColorMode::Auto,
+            }
+        }
+        if std::env::var_os("NO_COLOR").is_some() {
+            return ColorMode::Never;
+        }
+        if matches!(std::env::var("CLICOLOR_FORCE").as_deref(), Ok("1")) {
+            return ColorMode::Always;
+        }
+        ColorMode::Auto
+    }
+
+    fn anstream_choice(self) -> anstream::ColorChoice {
+        match self {
+            ColorMode::Always => anstream::ColorChoice::Always,
+            ColorMode::Never => anstream::ColorChoice::Never,
+            ColorMode::Auto => anstream::ColorChoice::Auto,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -50,10 +77,18 @@ impl ColorMode {
     }
 }
 
-/// Set the process-wide color mode.  Call this in `main` before
-/// dispatching any subcommand.
+/// Set the process-wide color mode and sync `anstream`'s global stripping policy
+/// so `anstream::print!` honors `--color always` even on piped output.
 pub fn init(mode: ColorMode) {
     ACTIVE_MODE.store(mode as u8, Ordering::Release);
+    mode.anstream_choice().write_global();
+}
+
+/// Resolve the color mode from CLI matches and activate it before command dispatch.
+pub fn init_from_matches(matches: &clap::ArgMatches) -> ColorMode {
+    let mode = ColorMode::from_matches(matches);
+    init(mode);
+    mode
 }
 
 /// Return the process-wide color mode set by [`init`].

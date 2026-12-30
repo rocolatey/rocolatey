@@ -20,44 +20,13 @@ mod server_contract;
 mod server_tls;
 mod windows_service_setup;
 
-use output_style::ColorMode;
-
-/// Resolve `ColorMode` from the parsed top-level matches.
-/// CLI flag > NO_COLOR env var > CLICOLOR_FORCE env var > Auto.
-fn color_mode_from_matches(matches: &clap::ArgMatches) -> ColorMode {
-    if let Some(val) = matches.get_one::<String>("color") {
-        match val.to_ascii_lowercase().as_str() {
-            "always" => return ColorMode::Always,
-            "never" => return ColorMode::Never,
-            _ => return ColorMode::Auto,
-        }
-    }
-    if std::env::var_os("NO_COLOR").is_some() {
-        return ColorMode::Never;
-    }
-    if matches!(std::env::var("CLICOLOR_FORCE").as_deref(), Ok("1")) {
-        return ColorMode::Always;
-    }
-    ColorMode::Auto
-}
-
 #[tokio::main]
 async fn main() {
     let mut cli = cli::build_cli();
     let matches = cli.clone().get_matches();
 
     // Resolve and activate color mode before any output.
-    let color_mode = color_mode_from_matches(&matches);
-    output_style::init(color_mode);
-
-    // Sync anstream's global stripping policy with the resolved color mode so
-    // that `anstream::print!` does not strip ANSI codes from piped output when
-    // the user has explicitly requested `--color always`.
-    match color_mode {
-        ColorMode::Always => anstream::ColorChoice::Always.write_global(),
-        ColorMode::Never => anstream::ColorChoice::Never.write_global(),
-        ColorMode::Auto => {} // leave anstream on its auto-detection default
-    }
+    output_style::init_from_matches(&matches);
 
     match matches.subcommand() {
         Some(("bad", matches)) => command_bad::bad(matches).await,
