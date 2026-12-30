@@ -1,5 +1,9 @@
 #[cfg(windows)]
 use crate::server_bootstrap::{bootstrap_local_trust, print_bootstrap_outcome};
+#[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(windows)]
+use std::process::Command;
 
 #[cfg(any(windows, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,9 +31,6 @@ pub(crate) fn bootstrap_server_setup() -> Result<(), Box<dyn std::error::Error>>
 
     #[cfg(windows)]
     {
-        use std::path::PathBuf;
-        use std::process::Command;
-
         const SERVICE_NAME: &str = "Rocolatey-Server";
         let server_exe = resolve_server_exe_for_service()?;
         let bin_path_quoted = format!("\"{}\"", server_exe.display());

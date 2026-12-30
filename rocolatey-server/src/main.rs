@@ -539,7 +539,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                         }
                         Err(e) => {
                             eprintln!("Failed to load TLS config: {}", e);
-                            return;
                         }
                     }
                 } else {
@@ -548,7 +547,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                         tls_config.cert_path.display(),
                         tls_config.key_path.display()
                     );
-                    return;
                 }
             });
         }

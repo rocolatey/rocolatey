@@ -203,6 +203,7 @@ pub mod server {
             .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
     }
 
+    #[cfg(not(windows))]
     fn default_linux_config_root() -> PathBuf {
         std::env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
@@ -217,9 +218,9 @@ pub mod server {
     pub fn default_client_trust_dir() -> PathBuf {
         #[cfg(windows)]
         {
-            return default_windows_config_root()
+            default_windows_config_root()
                 .join(ROCO_TRUST_DIR_NAME)
-                .join(ROCO_CLIENT_TRUST_DIR_NAME);
+                .join(ROCO_CLIENT_TRUST_DIR_NAME)
         }
 
         #[cfg(not(windows))]
@@ -237,11 +238,11 @@ pub mod server {
 
         #[cfg(windows)]
         {
-            return std::env::var_os("PROGRAMDATA")
+            std::env::var_os("PROGRAMDATA")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
                 .join(ROCO_TRUST_DIR_NAME)
-                .join(ROCO_SERVER_TRUST_DIR_NAME);
+                .join(ROCO_SERVER_TRUST_DIR_NAME)
         }
 
         #[cfg(not(windows))]
