@@ -105,20 +105,27 @@ fn default_server_url(request_path: &str) -> String {
     resolve_server_url(&ip, port.parse().unwrap_or_default(), request_path)
 }
 
-async fn send_simple_request(
-    url: &str,
-    method: reqwest::Method,
-    request_body: &str,
-    tls_config: &ClientTlsConfig,
-) -> Option<String> {
-    let client = match build_client_with_config(tls_config) {
-        Ok(c) => c,
+fn build_client_or_report(tls_config: &ClientTlsConfig) -> Option<reqwest::Client> {
+    match build_client_with_config(tls_config) {
+        Ok(client) => Some(client),
         Err(e) => {
             anstream::eprintln!("Failed to build HTTP client: {}", e);
-            return None;
+            None
         }
-    };
+    }
+}
 
+/// Send a JSON request with the emergency fingerprint header, attempting
+/// certificate renewal on TLS mismatches. Returns `None` after reporting a
+/// transport-level failure.
+async fn send_json_request(
+    client: &reqwest::Client,
+    tls_config: &ClientTlsConfig,
+    method: reqwest::Method,
+    url: &str,
+    action: &str,
+    request_body: &str,
+) -> Option<reqwest::Response> {
     let request = client
         .request(method, url)
         .header(CONTENT_TYPE, "application/json")
@@ -129,13 +136,7 @@ async fn send_simple_request(
         .body(request_body.to_string());
 
     match request.send().await {
-        Ok(resp) => match resp.text().await {
-            Ok(txt) => Some(txt),
-            Err(e) => {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
-                None
-            }
-        },
+        Ok(resp) => Some(resp),
         Err(e) => {
             if handle_tls_cert_error(&e).await {
                 // Renewal succeeded — caller should retry the original request
@@ -143,8 +144,56 @@ async fn send_simple_request(
                     "[INFO] Server certificate renewed. Please retry your request."
                 );
             } else {
-                anstream::eprintln!("Request to {} failed: {}", url, e);
+                anstream::eprintln!("{} to {} failed: {}", action, url, e);
             }
+            None
+        }
+    }
+}
+
+enum ResponseError {
+    Denied,
+    Message(String),
+}
+
+/// Check deny contract, HTTP status, and deserialize the JSON body.
+async fn read_json_response<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    endpoint: &str,
+    action: &str,
+) -> Result<T, ResponseError> {
+    let status = resp.status();
+    let txt = resp
+        .text()
+        .await
+        .map_err(|e| ResponseError::Message(format!("{} failed: {}", action, e)))?;
+
+    if print_deny_if_present(endpoint, &txt) {
+        return Err(ResponseError::Denied);
+    }
+    if !status.is_success() {
+        return Err(ResponseError::Message(format!(
+            "{} failed with status {}: {}",
+            action, status, txt
+        )));
+    }
+    serde_json::from_str(&txt)
+        .map_err(|e| ResponseError::Message(format!("{} failed: {}", action, e)))
+}
+
+async fn send_simple_request(
+    url: &str,
+    method: reqwest::Method,
+    request_body: &str,
+    tls_config: &ClientTlsConfig,
+) -> Option<String> {
+    let client = build_client_or_report(tls_config)?;
+    let resp = send_json_request(&client, tls_config, method, url, "Request", request_body).await?;
+
+    match resp.text().await {
+        Ok(txt) => Some(txt),
+        Err(e) => {
+            anstream::eprintln!("Request to {} failed: {}", url, e);
             None
         }
     }
@@ -235,64 +284,36 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     let body = RocoServerChocoCommandRequest { command, args };
 
     let tls_config = ClientTlsConfig::default();
-    let client = match build_client_with_config(&tls_config) {
-        Ok(c) => c,
-        Err(e) => {
-            anstream::eprintln!("Failed to build HTTP client: {}", e);
-            return -1;
-        }
+    let Some(client) = build_client_or_report(&tls_config) else {
+        return -1;
     };
 
     // send POST -> get id
     let body_json = serde_json::to_string(&body).expect("serialize body");
-    let resp = client
-        .post(format!("{}/choco", base))
-        .header(CONTENT_TYPE, "application/json")
-        .header(
-            crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(&tls_config).unwrap_or_default(),
-        )
-        .body(body_json)
-        .send()
-        .await;
-    let id = match resp {
-        Ok(r) => {
-            let status = r.status();
-            let txt = match r.text().await {
-                Ok(t) => t,
-                Err(e) => {
-                    anstream::eprintln!("request failed: {}", e);
-                    return -1;
-                }
-            };
+    let Some(resp) = send_json_request(
+        &client,
+        &tls_config,
+        reqwest::Method::POST,
+        &format!("{}/choco", base),
+        "Request",
+        &body_json,
+    )
+    .await
+    else {
+        return -1;
+    };
 
-            if print_deny_if_present("/choco", &txt) {
-                return -1;
-            }
-
-            if !status.is_success() {
-                anstream::eprintln!("request failed with status {}: {}", status, txt);
-                return -1;
-            }
-
-            match serde_json::from_str::<crate::server::RocoServerChocoJobIdResponse>(&txt) {
-                Ok(j) => j.id,
-                Err(e) => {
-                    anstream::eprintln!("request failed: {}", e);
-                    return -1;
-                }
-            }
-        }
-        Err(e) => {
-            if handle_tls_cert_error(&e).await {
-                anstream::eprintln!(
-                    "[INFO] Server certificate renewed. Please retry your request."
-                );
-            } else {
-                anstream::eprintln!("request failed: {}", e);
-            }
+    let id = match read_json_response::<crate::server::RocoServerChocoJobIdResponse>(
+        resp, "/choco", "request",
+    )
+    .await
+    {
+        Ok(job) => job.id,
+        Err(ResponseError::Message(msg)) => {
+            anstream::eprintln!("{}", msg);
             return -1;
         }
+        Err(ResponseError::Denied) => return -1,
     };
 
     let mut err_count = 0;
@@ -300,66 +321,41 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     let mut last_log_idx = 0usize;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(poll_millis)).await;
-        let status_resp = client
-            .get(format!("{}/choco/status/{}", base, id))
-            .header(
-                crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-                client_fingerprint_header_value(&tls_config).unwrap_or_default(),
-            )
-            .send()
-            .await;
-        match status_resp {
-            Ok(r) => {
-                let status = r.status();
-                let txt = match r.text().await {
-                    Ok(t) => t,
-                    Err(e) => {
-                        anstream::eprintln!("status query failed: {}", e);
-                        err_count += 1;
-                        if err_count >= 5 {
-                            return -1;
-                        }
-                        continue;
-                    }
-                };
+        let Some(resp) = send_json_request(
+            &client,
+            &tls_config,
+            reqwest::Method::GET,
+            &format!("{}/choco/status/{}", base, id),
+            "Status query",
+            "",
+        )
+        .await
+        else {
+            err_count += 1;
+            if err_count >= 5 {
+                return -1;
+            }
+            continue;
+        };
 
-                if print_deny_if_present("/choco/status", &txt) {
-                    return -1;
+        match read_json_response::<crate::server::JobState>(resp, "/choco/status", "status query")
+            .await
+        {
+            Ok(js) => {
+                // print new logs
+                for line in js.logs.iter().skip(last_log_idx) {
+                    anstream::println!("{}", line);
                 }
-
-                if !status.is_success() {
-                    anstream::eprintln!("status query failed with status {}: {}", status, txt);
-                    err_count += 1;
-                    if err_count >= 5 {
-                        return -1;
-                    }
-                    continue;
-                }
-
-                match serde_json::from_str::<crate::server::JobState>(&txt) {
-                    Ok(js) => {
-                        // print new logs
-                        for line in js.logs.iter().skip(last_log_idx) {
-                            anstream::println!("{}", line);
-                        }
-                        last_log_idx = js.logs.len();
-                        match js.status {
-                            JobStatus::Pending | JobStatus::Running => continue,
-                            JobStatus::Completed { exit_code } => return exit_code,
-                            JobStatus::Failed { .. } => return -1,
-                        }
-                    }
-                    Err(e) => {
-                        anstream::eprintln!("ERROR: failed to parse json: {} - {}\n", txt, e);
-                        err_count += 1;
-                        if err_count >= 5 {
-                            return -1;
-                        }
-                    }
+                last_log_idx = js.logs.len();
+                match js.status {
+                    JobStatus::Pending | JobStatus::Running => continue,
+                    JobStatus::Completed { exit_code } => return exit_code,
+                    JobStatus::Failed { .. } => return -1,
                 }
             }
-            Err(e) => {
-                anstream::eprintln!("ERROR: status query failed: {}", e);
+            Err(ResponseError::Denied) => return -1,
+            Err(ResponseError::Message(msg)) => {
+                anstream::eprintln!("ERROR: {}", msg);
                 err_count += 1;
                 if err_count >= 5 {
                     return -1;
