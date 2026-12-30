@@ -15,7 +15,10 @@ mod command_server;
 mod command_source;
 mod command_uninstall;
 mod command_upgrade;
+mod server_bootstrap;
 mod server_contract;
+mod server_tls;
+mod windows_service_setup;
 
 use output_style::ColorMode;
 
