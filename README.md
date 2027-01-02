@@ -129,7 +129,7 @@ Alternative: run `rocolatey-server/setup-server.ps1` (`-Action Install|Stop|Unin
 It is possible to query the server directly:
 
 ```
-GET https://roco-server-a:29295/rocolatey/local
+GET https://roco-server-a:29295/rocolatey/local/json
 ```
 
 Or configure the `roco` client via environment variables to point at a server instance:

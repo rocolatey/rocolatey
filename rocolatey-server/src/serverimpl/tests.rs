@@ -1,14 +1,14 @@
 use super::*;
 use warp::test::request;
 #[tokio::test]
-async fn test_outdated_endpoint() {
+async fn test_legacy_text_outdated_endpoint_is_removed() {
     let warp_filter = create_warp_filter();
     let response = request()
         .method("GET")
         .path("/rocolatey/outdated")
         .reply(&warp_filter)
         .await;
-    assert_eq!(response.status(), 200);
+    assert_eq!(response.status(), 404);
 }
 #[tokio::test]
 async fn test_unmatched_endpoint() {

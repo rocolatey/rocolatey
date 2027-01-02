@@ -343,10 +343,17 @@ pub(crate) fn build_trust_state_response(request_id: String) -> RocoServerTrustS
     }
 }
 
-/// Common protected-route extractors: mTLS client fingerprint (injected by TLS layer) and request id.
-pub(crate) fn protected_auth(
-) -> impl Filter<Extract = (Option<String>, String), Error = warp::Rejection> + Clone {
-    warp::header::optional::<String>("x-roco-client-fingerprint").and(with_request_id())
+/// Common protected-route extractor: validates mTLS identity/auth and yields the request id.
+pub(crate) fn authorized_request(
+) -> impl Filter<Extract = (String,), Error = warp::Rejection> + Clone {
+    warp::header::optional::<String>("x-roco-client-fingerprint")
+        .and(with_request_id())
+        .and_then(
+            |fingerprint: Option<String>, request_id: String| async move {
+                check_protected_route_auth(&request_id, fingerprint)?;
+                Ok::<_, warp::Rejection>(request_id)
+            },
+        )
 }
 
 pub(crate) fn json_ok<T: serde::Serialize>(

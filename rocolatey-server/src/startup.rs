@@ -109,29 +109,34 @@ pub(crate) fn prepare_server_trust() -> Result<ServerTlsConfig, String> {
         }
     }
 
-    if let Ok(pem) = std::fs::read(&tls_config.cert_path) {
-        match authorization::evaluate_certificate_time_now(&pem) {
-            Ok(authorization::CertificateTimeStatus::Valid) => {}
-            Ok(authorization::CertificateTimeStatus::Expired) => {
-                emit_audit(
-                    audit::AuditEventKind::ExpiryFailure,
-                    "FAIL-CLOSED: server certificate expired at startup. Service cannot start.",
-                );
-                return Err("Fail-closed: server certificate expired.".to_string());
-            }
-            Ok(authorization::CertificateTimeStatus::TimeSkewExceeded) => {
-                emit_audit(
-                    audit::AuditEventKind::ExpiryFailure,
-                    "FAIL-CLOSED: system clock skew exceeds 8 minutes at startup. Check NTP synchronization.",
-                );
-                return Err("Fail-closed: system clock skew exceeds 8 minutes.".to_string());
-            }
-            Err(e) => {
-                return Err(format!(
-                    "Fail-closed: could not validate server certificate time: {}",
-                    e
-                ));
-            }
+    let pem = std::fs::read(&tls_config.cert_path).map_err(|e| {
+        format!(
+            "Fail-closed: could not read server certificate at {}: {}",
+            tls_config.cert_path.display(),
+            e
+        )
+    })?;
+    match authorization::evaluate_certificate_time_now(&pem) {
+        Ok(authorization::CertificateTimeStatus::Valid) => {}
+        Ok(authorization::CertificateTimeStatus::Expired) => {
+            emit_audit(
+                audit::AuditEventKind::ExpiryFailure,
+                "FAIL-CLOSED: server certificate expired at startup. Service cannot start.",
+            );
+            return Err("Fail-closed: server certificate expired.".to_string());
+        }
+        Ok(authorization::CertificateTimeStatus::TimeSkewExceeded) => {
+            emit_audit(
+                audit::AuditEventKind::ExpiryFailure,
+                "FAIL-CLOSED: system clock skew exceeds 8 minutes at startup. Check NTP synchronization.",
+            );
+            return Err("Fail-closed: system clock skew exceeds 8 minutes.".to_string());
+        }
+        Err(e) => {
+            return Err(format!(
+                "Fail-closed: could not validate server certificate time: {}",
+                e
+            ));
         }
     }
 
@@ -162,8 +167,20 @@ pub(crate) fn spawn_renewal_server_if_overlap(
             let Some(state) = state else {
                 return;
             };
-            let renew_port = bind_port + 1;
-            let renew_socket = socket_addr(bind_addr, renew_port);
+            let Some(renew_port) = bind_port.checked_add(1) else {
+                eprintln!(
+                    "[WARN] Cannot start renewal listener: bind port {} is at maximum",
+                    bind_port
+                );
+                return;
+            };
+            let renew_socket = match parse_socket_addr(bind_addr, renew_port) {
+                Ok(addr) => addr,
+                Err(e) => {
+                    eprintln!("[WARN] Cannot start renewal listener: {}", e);
+                    return;
+                }
+            };
 
             let new_cert_pem = std::fs::read_to_string(&tls_config.cert_path).unwrap_or_default();
             let prev_fingerprint =
@@ -223,9 +240,18 @@ pub(crate) fn ensure_tls_materials_loadable(tls_config: &ServerTlsConfig) -> Res
         .map_err(|e| format!("Failed to load TLS config: {}", e))
 }
 
-pub(crate) fn socket_addr(bind_addr: &str, bind_port: u16) -> std::net::SocketAddr {
-    let server_ip: std::net::Ipv4Addr = bind_addr.parse().unwrap();
-    std::net::SocketAddr::new(std::net::IpAddr::V4(server_ip), bind_port)
+/// Parse a bind IPv4 address and port with actionable errors instead of panicking.
+pub(crate) fn parse_socket_addr(
+    bind_addr: &str,
+    bind_port: u16,
+) -> Result<std::net::SocketAddr, String> {
+    let server_ip: std::net::Ipv4Addr = bind_addr
+        .parse()
+        .map_err(|_| format!("Invalid IPv4 bind address '{}'", bind_addr))?;
+    Ok(std::net::SocketAddr::new(
+        std::net::IpAddr::V4(server_ip),
+        bind_port,
+    ))
 }
 
 fn emit_audit(kind: audit::AuditEventKind, message: impl Into<String>) {
@@ -233,4 +259,23 @@ fn emit_audit(kind: audit::AuditEventKind, message: impl Into<String>) {
         &audit::server_audit_log_path(),
         &audit::AuditEvent::new(kind, message),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_socket_addr_accepts_ipv4() {
+        assert_eq!(
+            parse_socket_addr("127.0.0.1", 29295).unwrap(),
+            "127.0.0.1:29295".parse::<std::net::SocketAddr>().unwrap()
+        );
+    }
+
+    #[test]
+    fn parse_socket_addr_rejects_invalid_and_ipv6() {
+        assert!(parse_socket_addr("not-an-ip", 29295).is_err());
+        assert!(parse_socket_addr("::1", 29295).is_err());
+    }
 }
