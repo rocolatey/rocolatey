@@ -178,6 +178,7 @@ pub(crate) fn spawn_renewal_server_if_overlap(
 
             let prev_cert_path = tls_config.prev_cert_path();
             let prev_key_path = tls_config.prev_key_path();
+            let auth_runtime = server_auth::get_authorization_runtime();
 
             tokio::spawn(async move {
                 println!(
@@ -191,12 +192,17 @@ pub(crate) fn spawn_renewal_server_if_overlap(
                         renew_port
                     ),
                 );
-                warp::serve(renewal_filter)
-                    .tls()
-                    .cert_path(&prev_cert_path)
-                    .key_path(&prev_key_path)
-                    .run(renew_socket)
-                    .await;
+                if let Err(e) = crate::tls::serve_mtls(
+                    renewal_filter,
+                    renew_socket,
+                    &prev_cert_path,
+                    &prev_key_path,
+                    auth_runtime,
+                )
+                .await
+                {
+                    eprintln!("[WARN] renewal server failed: {}", e);
+                }
             });
         }
         Ok(None) => {}

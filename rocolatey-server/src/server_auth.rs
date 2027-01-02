@@ -20,7 +20,7 @@ pub(crate) fn install_authorization_runtime(runtime: AuthorizedKeysRuntime) {
     let _ = AUTH_RUNTIME.set(runtime);
 }
 
-fn get_authorization_runtime() -> AuthorizedKeysRuntime {
+pub(crate) fn get_authorization_runtime() -> AuthorizedKeysRuntime {
     AUTH_RUNTIME.get().cloned().unwrap_or_else(|| {
         let default_path = rocolatey_lib::server::default_server_authorized_keys_path();
         AuthorizedKeysRuntime::from_file(&default_path)
@@ -75,9 +75,9 @@ fn deny_with_audit(
     message: String,
     hint: Option<String>,
     fingerprint: Option<&str>,
-    audit: Option<audit::AuditEvent>,
+    event: Option<audit::AuditEvent>,
 ) -> warp::Rejection {
-    if let Some(event) = audit {
+    if let Some(event) = event {
         audit::emit_audit_event(&audit::server_audit_log_path(), &event);
     }
     warp::reject::custom(PhaseAuthError {
@@ -93,15 +93,14 @@ fn deny_with_audit(
 }
 
 /// Check authorization for a protected route.
-/// Returns Ok(()) if authorized, Err(warp::Rejection) if unauthorized.
 ///
-/// Phase 5 behavior is fail-closed:
-/// - trust identity time validity is enforced,
-/// - watcher health is observable and alerts on fault,
-/// - empty enrollment mode denies unless explicit emergency override is enabled.
+/// Real mTLS is enforced at the TLS layer (client cert required + fingerprint
+/// verified against authorized_keys, or emergency override fingerprint in empty
+/// enrollment). This function performs defense-in-depth checks and produces the
+/// structured deny/audit behavior.
 pub(crate) fn check_protected_route_auth(
     request_id: &str,
-    client_fingerprint_hint: Option<String>,
+    client_fingerprint: Option<String>,
 ) -> Result<(), warp::Rejection> {
     if cfg!(test) {
         return Ok(());
@@ -129,8 +128,9 @@ pub(crate) fn check_protected_route_auth(
             return Err(deny_with_audit(
                 request_id,
                 RocoServerDenyCode::ClientCertificateExpired,
-                "Trust identity has expired. Fail-closed policy denied the request.".to_string(),
-                Some("Rotate identity material and restart service before retrying.".to_string()),
+                "Server certificate has expired. Fail-closed policy denied the request."
+                    .to_string(),
+                Some("Rotate server identity material and restart the service.".to_string()),
                 None,
                 Some(
                     audit::AuditEvent::new(
@@ -185,64 +185,75 @@ pub(crate) fn check_protected_route_auth(
         );
     }
 
-    if auth_runtime.authorized_key_count() == 0 {
-        if let Some(client_fingerprint) = client_fingerprint_hint {
-            let override_path =
-                rocolatey_lib::server::ServerTlsConfig::default().emergency_override_path();
-            match authorization::consume_emergency_override(
-                &override_path,
-                &client_fingerprint,
-                request_id,
-                Utc::now(),
-            ) {
-                Ok(true) => {
-                    eprintln!(
-                        "[HIGH][AUDIT] emergency trust override accepted. request_id={} fingerprint={}",
-                        request_id,
-                        authorization::short_fingerprint(&client_fingerprint)
-                    );
-                    audit::emit_audit_event(
-                        &audit::server_audit_log_path(),
-                        &audit::AuditEvent::new(
+    let Some(client_fingerprint) = client_fingerprint else {
+        return Err(deny_with_audit(
+            request_id,
+            RocoServerDenyCode::ClientCertificateMissing,
+            "Client certificate is required for this endpoint.".to_string(),
+            Some(
+                "Present a client certificate trusted by this server (mTLS required).".to_string(),
+            ),
+            None,
+            Some(
+                audit::AuditEvent::new(
+                    audit::AuditEventKind::DenyDecision,
+                    "DENY: missing client certificate fingerprint from TLS layer",
+                )
+                .with_request_id(request_id),
+            ),
+        ));
+    };
+
+    let authorized_keys = auth_runtime.authorized_keys();
+
+    if authorized_keys.is_empty() {
+        let override_path =
+            rocolatey_lib::server::ServerTlsConfig::default().emergency_override_path();
+        match authorization::consume_emergency_override(
+            &override_path,
+            &client_fingerprint,
+            request_id,
+            Utc::now(),
+        ) {
+            Ok(true) => {
+                eprintln!(
+                    "[HIGH][AUDIT] emergency trust override accepted. request_id={} fingerprint={}",
+                    request_id,
+                    authorization::short_fingerprint(&client_fingerprint)
+                );
+                audit::emit_audit_event(
+                    &audit::server_audit_log_path(),
+                    &audit::AuditEvent::new(
+                        audit::AuditEventKind::EmergencyOverride,
+                        format!(
+                            "EMERGENCY TRUST OVERRIDE accepted for fingerprint {}",
+                            authorization::short_fingerprint(&client_fingerprint)
+                        ),
+                    )
+                    .with_request_id(request_id)
+                    .with_fingerprint(&client_fingerprint),
+                );
+                return Ok(());
+            }
+            Ok(false) => {}
+            Err(err) => {
+                return Err(deny_with_audit(
+                    request_id,
+                    RocoServerDenyCode::InternalAuthorizationError,
+                    format!("Emergency override state invalid: {}", err),
+                    None,
+                    Some(&client_fingerprint),
+                    Some(
+                        audit::AuditEvent::new(
                             audit::AuditEventKind::EmergencyOverride,
-                            format!(
-                                "EMERGENCY TRUST OVERRIDE accepted for fingerprint {}",
-                                authorization::short_fingerprint(&client_fingerprint)
-                            ),
+                            format!("EMERGENCY TRUST OVERRIDE failed: {}", err),
                         )
                         .with_request_id(request_id)
-                        .with_fingerprint(&client_fingerprint),
-                    );
-                    return Ok(());
-                }
-                Ok(false) => {}
-                Err(err) => {
-                    return Err(deny_with_audit(
-                        request_id,
-                        RocoServerDenyCode::InternalAuthorizationError,
-                        format!("Emergency override state invalid: {}", err),
-                        None,
-                        Some(&client_fingerprint),
-                        Some(
-                            audit::AuditEvent::new(
-                                audit::AuditEventKind::EmergencyOverride,
-                                format!("EMERGENCY TRUST OVERRIDE failed: {}", err),
-                            )
-                            .with_request_id(request_id)
-                            .with_fingerprint(&client_fingerprint)
-                            .with_deny_code("internal_authorization_error"),
-                        ),
-                    ));
-                }
+                        .with_fingerprint(&client_fingerprint)
+                        .with_deny_code("internal_authorization_error"),
+                    ),
+                ));
             }
-        }
-
-        if authorization::emergency_trust_override_enabled() {
-            eprintln!(
-                "[HIGH][AUDIT] emergency trust override configured but fingerprint hint missing. request_id={} env_var={}",
-                request_id,
-                authorization::EMERGENCY_TRUST_OVERRIDE_ENV
-            );
         }
 
         return Err(deny_with_audit(
@@ -250,21 +261,45 @@ pub(crate) fn check_protected_route_auth(
             RocoServerDenyCode::NotEnrolledClient,
             "Server is in empty enrollment mode. No clients are authorized yet.".to_string(),
             Some("An administrator must add authorized client fingerprints. Emergency override requires an explicit fingerprint-scoped environment override and is limited to one audited use within a short TTL window.".to_string()),
-            None,
+            Some(&client_fingerprint),
             Some(
                 audit::AuditEvent::new(
                     audit::AuditEventKind::DenyDecision,
                     "DENY: server in empty enrollment mode",
                 )
-                .with_request_id(request_id),
+                .with_request_id(request_id)
+                .with_fingerprint(&client_fingerprint),
             ),
         ));
+    }
+
+    if let Some(deny) = authorization::check_fingerprint_authorization(
+        request_id.to_string(),
+        &client_fingerprint,
+        &authorized_keys,
+    ) {
+        audit::emit_audit_event(
+            &audit::server_audit_log_path(),
+            &audit::AuditEvent::new(
+                audit::AuditEventKind::DenyDecision,
+                format!(
+                    "DENY: client not authorized ({})",
+                    authorization::short_fingerprint(&client_fingerprint)
+                ),
+            )
+            .with_request_id(request_id)
+            .with_fingerprint(&client_fingerprint)
+            .with_deny_code("not_enrolled_client"),
+        );
+        return Err(warp::reject::custom(PhaseAuthError {
+            response: deny,
+            status: StatusCode::FORBIDDEN,
+        }));
     }
 
     Ok(())
 }
 
-/// Custom rejection type for authorization errors
 #[derive(Debug)]
 struct PhaseAuthError {
     response: RocoServerDenyResponse,
@@ -273,7 +308,6 @@ struct PhaseAuthError {
 
 impl warp::reject::Reject for PhaseAuthError {}
 
-/// Handle PhaseAuthError rejections and convert them to HTTP responses
 pub(crate) async fn handle_phase_auth_rejection(
     err: warp::Rejection,
 ) -> Result<impl warp::Reply, warp::Rejection> {
@@ -309,11 +343,10 @@ pub(crate) fn build_trust_state_response(request_id: String) -> RocoServerTrustS
     }
 }
 
-/// Common protected-route extractors: emergency fingerprint hint and request id.
+/// Common protected-route extractors: mTLS client fingerprint (injected by TLS layer) and request id.
 pub(crate) fn protected_auth(
 ) -> impl Filter<Extract = (Option<String>, String), Error = warp::Rejection> + Clone {
-    warp::header::optional::<String>(authorization::EMERGENCY_TRUST_OVERRIDE_HEADER)
-        .and(with_request_id())
+    warp::header::optional::<String>("x-roco-client-fingerprint").and(with_request_id())
 }
 
 pub(crate) fn json_ok<T: serde::Serialize>(

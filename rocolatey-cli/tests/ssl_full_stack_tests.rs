@@ -599,9 +599,18 @@ async fn ssl_deny_contract_schema_version_matches_client_upgrade_assumption() {
     let client_cfg = client_tls_config(&client_home);
     let pinned = fs::read_to_string(&client_cfg.known_server_keys_path).expect("read pinned cert");
     let cert = reqwest::Certificate::from_pem(pinned.as_bytes()).expect("parse pinned cert");
+    let client_cert = fs::read(&client_cfg.cert_path).expect("read client cert");
+    let client_key = fs::read(&client_cfg.key_path).expect("read client key");
+    let mut client_pem = client_cert.clone();
+    if !client_pem.ends_with(b"\n") {
+        client_pem.push(b'\n');
+    }
+    client_pem.extend_from_slice(&client_key);
+    let identity = reqwest::Identity::from_pem(&client_pem).expect("build client identity");
     let http = reqwest::Client::builder()
         .tls_built_in_root_certs(false)
         .add_root_certificate(cert)
+        .identity(identity)
         .build()
         .expect("build https client");
 

@@ -23,7 +23,6 @@ const WINDOWS_SERVICE_NAME: &str = "Rocolatey-Server";
 
 /// Redirect stdout and stderr into a logfile under the OS temporary directory.
 fn init_log_redirect() {
-    // determine temp dir: on Windows use %TEMP%/%TMP%, on Unix use TMPDIR or /tmp
     let mut temp = env::var_os("TEMP").or_else(|| env::var_os("TMP"));
     if temp.is_none() {
         temp = env::var_os("TMPDIR");
@@ -42,7 +41,6 @@ fn init_log_redirect() {
                 libc::dup2(fd, libc::STDOUT_FILENO);
                 libc::dup2(fd, libc::STDERR_FILENO);
             }
-            // keep file alive? after dup2 it's fine to drop file
         }
 
         #[cfg(windows)]
@@ -57,11 +55,8 @@ fn init_log_redirect() {
                 SetStdHandle(STD_OUTPUT_HANDLE, handle);
                 SetStdHandle(STD_ERROR_HANDLE, handle);
             }
-            // avoid closing the file when `file` is dropped — leak it intentionally so OS keeps handle
             std::mem::forget(file);
         }
-    } else {
-        // best effort; if opening file fails we silently continue to console
     }
 }
 
@@ -111,20 +106,27 @@ async fn run_server(bind_addr: &str, bind_port: u16) {
         eprintln!("{}", e);
         std::process::exit(1);
     }
-    println!(" server using TLS (secure transport)");
-    warp::serve(warp_filter)
-        .tls()
-        .cert_path(&tls_config.cert_path)
-        .key_path(&tls_config.key_path)
-        .run(socket_addr)
-        .await;
+
+    let auth_runtime = server_auth::get_authorization_runtime();
+    println!(" server using TLS (secure transport, mTLS required)");
+    if let Err(e) = tls::serve_mtls(
+        warp_filter,
+        socket_addr,
+        &tls_config.cert_path,
+        &tls_config.key_path,
+        auth_runtime,
+    )
+    .await
+    {
+        eprintln!("server TLS listener failed: {}", e);
+        std::process::exit(1);
+    }
 }
 
 fn main() -> Result<(), Box<dyn Error>> {
-    // redirect all stdout/stderr to logfile
-    init_log_redirect();
-
     let matches = build_cli().get_matches();
+    // Redirect logs after arg parsing so --help/--version still print to console.
+    init_log_redirect();
 
     let default_port = rocolatey_lib::server::ROCO_SERVER_DEFAULT_PORT;
     let bind_addr: &str = matches
@@ -138,13 +140,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         .parse()
         .expect("invalid port number");
 
-    // If the user asked to run as service on Windows, dispatch to the service subsystem.
     #[cfg(windows)]
     {
         use std::ffi::OsString;
         use windows_service::service_dispatcher;
 
-        // Service entry — the service framework will call our `service_main` function.
         fn service_main(_arguments: Vec<OsString>) {
             use std::sync::{
                 atomic::{AtomicBool, Ordering},
@@ -174,7 +174,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 }
             };
 
-            // update status to running
             let _ = status_handle.set_service_status(ServiceStatus {
                 service_type: windows_service::service::ServiceType::OWN_PROCESS,
                 current_state: ServiceState::Running,
@@ -185,7 +184,6 @@ fn main() -> Result<(), Box<dyn Error>> {
                 process_id: Some(std::process::id()),
             });
 
-            // Build a runtime and run the server until the stop signal is received.
             let rt = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()
@@ -234,52 +232,53 @@ fn main() -> Result<(), Box<dyn Error>> {
                     eprintln!("{}", e);
                     return;
                 }
-                eprintln!(" service using TLS (secure transport)");
+                eprintln!(" service using TLS (secure transport, mTLS required)");
 
                 let warp_filter = serverimpl::create_warp_filter();
                 let socket_addr = startup::socket_addr(&bind_addr, bind_port);
-                let (_addr, server_future) = warp::serve(warp_filter)
-                    .tls()
-                    .cert_path(&tls_config.cert_path)
-                    .key_path(&tls_config.key_path)
-                    .bind_with_graceful_shutdown(socket_addr, async move {
-                        while running.load(Ordering::SeqCst) {
+                let auth_runtime = server_auth::get_authorization_runtime();
+                let running_shutdown = running.clone();
+                if let Err(e) = tls::serve_mtls_with_shutdown(
+                    warp_filter,
+                    socket_addr,
+                    &tls_config.cert_path,
+                    &tls_config.key_path,
+                    auth_runtime,
+                    async move {
+                        while running_shutdown.load(Ordering::SeqCst) {
                             tokio::time::sleep(Duration::from_millis(200)).await;
                         }
-                    });
-                server_future.await;
+                    },
+                )
+                .await
+                {
+                    eprintln!("service TLS listener failed: {}", e);
+                }
             });
         }
 
-        // start service dispatcher (this call will block and transfer control to SCM)
         extern "system" fn service_main_dispatcher(argc: u32, argv: *mut *mut u16) {
             use std::ffi::OsString;
             use std::os::windows::ffi::OsStringExt;
 
             let mut args: Vec<OsString> = Vec::new();
-
-            if argv.is_null() {
-                // no arguments passed; call the Rust service entry
-                service_main(args);
-                return;
-            }
-
-            unsafe {
-                for i in 0..(argc as isize) {
-                    let ptr = *argv.offset(i);
-                    if ptr.is_null() {
-                        args.push(OsString::new());
-                        continue;
+            if !argv.is_null() {
+                unsafe {
+                    for i in 0..(argc as isize) {
+                        let ptr = *argv.offset(i);
+                        if ptr.is_null() {
+                            args.push(OsString::new());
+                            continue;
+                        }
+                        let mut len: usize = 0;
+                        while *ptr.add(len) != 0 {
+                            len += 1;
+                        }
+                        let slice = std::slice::from_raw_parts(ptr, len);
+                        args.push(OsString::from_wide(slice));
                     }
-                    let mut len: usize = 0;
-                    while *ptr.add(len) != 0 {
-                        len += 1;
-                    }
-                    let slice = std::slice::from_raw_parts(ptr, len);
-                    args.push(OsString::from_wide(slice));
                 }
             }
-
             service_main(args);
         }
 
@@ -295,14 +294,8 @@ fn main() -> Result<(), Box<dyn Error>> {
                 );
             }
         }
-
-        #[cfg(not(windows))]
-        {
-            println!("--service ignored on non-Windows platforms; running in foreground instead");
-        }
     }
 
-    // Normal foreground run
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;

@@ -6,27 +6,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rocolatey_lib::server::audit::{self, AuditEvent, AuditEventKind};
+use rocolatey_lib::server::authorization;
+
+fn emit_audit(kind: AuditEventKind, message: impl Into<String>) {
+    audit::emit_audit_event(
+        &audit::server_audit_log_path(),
+        &AuditEvent::new(kind, message),
+    );
+}
 
 #[derive(Clone)]
 pub struct AuthorizedKeysRuntime {
-    pub path: PathBuf,
+    path: PathBuf,
     keys: Arc<RwLock<Vec<String>>>,
     watcher_healthy: Arc<AtomicBool>,
 }
 
 impl AuthorizedKeysRuntime {
     pub fn from_file(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let parsed =
-            rocolatey_lib::server::authorization::load_authorized_keys_with_warnings(path)?;
+        let parsed = authorization::load_authorized_keys_with_warnings(path)?;
         for warning in &parsed.warnings {
-            rocolatey_lib::server::audit::emit_audit_event(
-                &rocolatey_lib::server::audit::server_audit_log_path(),
-                &rocolatey_lib::server::audit::AuditEvent::new(
-                    rocolatey_lib::server::audit::AuditEventKind::WatcherWarning,
-                    format!(
-                        "authorized_keys startup load skipped malformed line {}: {}",
-                        warning.line_number, warning.message
-                    ),
+            emit_audit(
+                AuditEventKind::WatcherWarning,
+                format!(
+                    "authorized_keys startup load skipped malformed line {}: {}",
+                    warning.line_number, warning.message
                 ),
             );
         }
@@ -45,14 +50,18 @@ impl AuthorizedKeysRuntime {
         }
     }
 
+    /// Snapshot of currently authorized client SPKI fingerprints.
+    pub fn authorized_keys(&self) -> Vec<String> {
+        match self.keys.read() {
+            Ok(guard) => guard.clone(),
+            Err(poisoned) => poisoned.into_inner().clone(),
+        }
+    }
+
     pub fn authorized_key_count(&self) -> usize {
         match self.keys.read() {
             Ok(guard) => guard.len(),
-            Err(poisoned) => {
-                // Recover from poisoned lock — the inner data is still usable
-                let guard = poisoned.into_inner();
-                guard.len()
-            }
+            Err(poisoned) => poisoned.into_inner().len(),
         }
     }
 
@@ -67,21 +76,14 @@ impl AuthorizedKeysRuntime {
         is_healthy: bool,
     ) {
         match keys.write() {
-            Ok(mut guard) => {
-                *guard = new_keys;
-            }
+            Ok(mut guard) => *guard = new_keys,
             Err(poisoned) => {
-                // Recover from poisoned lock — the inner data is still usable
                 let mut guard = poisoned.into_inner();
                 *guard = new_keys;
                 eprintln!("[HIGH] authorized_keys lock was poisoned; recovered key set");
-                rocolatey_lib::server::audit::emit_audit_event(
-                    &rocolatey_lib::server::audit::server_audit_log_path(),
-                    &rocolatey_lib::server::audit::AuditEvent::new(
-                        rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                        "authorized_keys RwLock was poisoned; recovered key set from poison"
-                            .to_string(),
-                    ),
+                emit_audit(
+                    AuditEventKind::WatcherFault,
+                    "authorized_keys RwLock was poisoned; recovered key set from poison",
                 );
             }
         }
@@ -108,12 +110,9 @@ impl AuthorizedKeysRuntime {
                         "[HIGH] authorized_keys watcher startup failed: {}. Keeping last known good key set.",
                         err
                     );
-                    rocolatey_lib::server::audit::emit_audit_event(
-                        &rocolatey_lib::server::audit::server_audit_log_path(),
-                        &rocolatey_lib::server::audit::AuditEvent::new(
-                            rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                            format!("authorized_keys watcher startup failed: {}. Using last known good key set.", err),
-                        ),
+                    emit_audit(
+                        AuditEventKind::WatcherFault,
+                        format!("authorized_keys watcher startup failed: {}. Using last known good key set.", err),
                     );
                     return;
                 }
@@ -127,15 +126,12 @@ impl AuthorizedKeysRuntime {
                     watch_parent.display(),
                     err
                 );
-                rocolatey_lib::server::audit::emit_audit_event(
-                    &rocolatey_lib::server::audit::server_audit_log_path(),
-                    &rocolatey_lib::server::audit::AuditEvent::new(
-                        rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                        format!(
-                            "authorized_keys watcher attach failed for {}: {}. Using last known good key set.",
-                            watch_parent.display(),
-                            err
-                        ),
+                emit_audit(
+                    AuditEventKind::WatcherFault,
+                    format!(
+                        "authorized_keys watcher attach failed for {}: {}. Using last known good key set.",
+                        watch_parent.display(),
+                        err
                     ),
                 );
                 return;
@@ -154,7 +150,6 @@ impl AuthorizedKeysRuntime {
                             p.file_name() == watch_filename.as_deref()
                                 || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                                     n.starts_with(".tmp.") && {
-                                        // Check if the temp file belongs to our target
                                         watch_filename.as_ref().is_some_and(|target| {
                                             let target_str = target.to_string_lossy();
                                             n.contains(&*target_str)
@@ -166,53 +161,47 @@ impl AuthorizedKeysRuntime {
                             continue;
                         }
 
-                        match rocolatey_lib::server::authorization::load_authorized_keys_with_warnings(
-                            &watch_path,
-                        ) {
+                        match authorization::load_authorized_keys_with_warnings(&watch_path) {
                             Ok(parsed) => {
                                 let count = parsed.fingerprints.len();
-                                Self::update_keys_or_recover(&keys, parsed.fingerprints, &healthy, true);
+                                Self::update_keys_or_recover(
+                                    &keys,
+                                    parsed.fingerprints,
+                                    &healthy,
+                                    true,
+                                );
                                 for warning in &parsed.warnings {
-                                    rocolatey_lib::server::audit::emit_audit_event(
-                                        &rocolatey_lib::server::audit::server_audit_log_path(),
-                                        &rocolatey_lib::server::audit::AuditEvent::new(
-                                            rocolatey_lib::server::audit::AuditEventKind::WatcherWarning,
-                                            format!(
-                                                "authorized_keys reload skipped malformed line {}: {}",
-                                                warning.line_number, warning.message
-                                            ),
+                                    emit_audit(
+                                        AuditEventKind::WatcherWarning,
+                                        format!(
+                                            "authorized_keys reload skipped malformed line {}: {}",
+                                            warning.line_number, warning.message
                                         ),
                                     );
                                 }
-                                rocolatey_lib::server::audit::emit_audit_event(
-                                    &rocolatey_lib::server::audit::server_audit_log_path(),
-                                    &rocolatey_lib::server::audit::AuditEvent::new(
-                                        rocolatey_lib::server::audit::AuditEventKind::WatcherReload,
-                                        format!(
-                                            "authorized_keys reloaded successfully: {} entries from {}",
-                                            count,
-                                            watch_path.display()
-                                        ),
+                                emit_audit(
+                                    AuditEventKind::WatcherReload,
+                                    format!(
+                                        "authorized_keys reloaded successfully: {} entries from {}",
+                                        count,
+                                        watch_path.display()
                                     ),
                                 );
                             }
                             Err(err) => {
-                                // File may have been deleted; fall back to empty set
+                                // Fail closed with an empty key set until the file is restored
                                 Self::update_keys_or_recover(&keys, Vec::new(), &healthy, false);
                                 eprintln!(
                                     "[HIGH] authorized_keys reload failed for {}: {}. Using empty key set until file is restored.",
                                     watch_path.display(),
                                     err
                                 );
-                                rocolatey_lib::server::audit::emit_audit_event(
-                                    &rocolatey_lib::server::audit::server_audit_log_path(),
-                                    &rocolatey_lib::server::audit::AuditEvent::new(
-                                        rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                                        format!(
-                                            "authorized_keys reload failed for {}: {}. Using empty key set until file is restored.",
-                                            watch_path.display(),
-                                            err
-                                        ),
+                                emit_audit(
+                                    AuditEventKind::WatcherFault,
+                                    format!(
+                                        "authorized_keys reload failed for {}: {}. Using empty key set until file is restored.",
+                                        watch_path.display(),
+                                        err
                                     ),
                                 );
                             }
@@ -226,15 +215,12 @@ impl AuthorizedKeysRuntime {
                             watch_path.display(),
                             err
                         );
-                        rocolatey_lib::server::audit::emit_audit_event(
-                            &rocolatey_lib::server::audit::server_audit_log_path(),
-                            &rocolatey_lib::server::audit::AuditEvent::new(
-                                rocolatey_lib::server::audit::AuditEventKind::WatcherFault,
-                                format!(
-                                    "authorized_keys watcher runtime error for {}: {}. Using last known good key set.",
-                                    watch_path.display(),
-                                    err
-                                ),
+                        emit_audit(
+                            AuditEventKind::WatcherFault,
+                            format!(
+                                "authorized_keys watcher runtime error for {}: {}. Keeping last known good key set.",
+                                watch_path.display(),
+                                err
                             ),
                         );
                     }
