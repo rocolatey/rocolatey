@@ -81,6 +81,9 @@ pub struct JobState {
     pub status: JobStatus,
     pub created_at: std::time::SystemTime,
     pub logs: Vec<String>, // store recent log lines
+    /// Number of leading log lines trimmed from `logs`; lets clients keep their print cursor.
+    #[serde(default)]
+    pub log_offset: usize,
 }
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

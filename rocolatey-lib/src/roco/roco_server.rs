@@ -286,8 +286,8 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     };
 
     let mut err_count = 0;
-    // poll
-    let mut last_log_idx = 0usize;
+    // poll (track global line count so server-side log trimming does not break the cursor)
+    let mut printed_lines = 0usize;
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(poll_millis)).await;
         let Some(resp) = send_json_request(
@@ -310,11 +310,12 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
             .await
         {
             Ok(js) => {
-                // print new logs
-                for line in js.logs.iter().skip(last_log_idx) {
+                // Print only lines not yet shown; `log_offset` accounts for server-side trimming.
+                let start = printed_lines.saturating_sub(js.log_offset);
+                for line in js.logs.iter().skip(start) {
                     anstream::println!("{}", line);
                 }
-                last_log_idx = js.logs.len();
+                printed_lines = js.log_offset + js.logs.len();
                 match js.status {
                     JobStatus::Pending | JobStatus::Running => continue,
                     JobStatus::Completed { exit_code } => return exit_code,
