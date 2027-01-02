@@ -1,16 +1,20 @@
 use quick_xml::events::Event;
 use quick_xml::Reader;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
+pub mod client_tls;
 pub mod local;
 pub mod nuget2;
 pub mod nuget3;
+pub mod pin;
 pub mod remote;
+pub mod roco_server;
 pub mod semver;
 use crate::println_verbose;
 
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub enum NuspecTag {
     Null,
     Id,
@@ -18,7 +22,7 @@ pub enum NuspecTag {
     Dependency,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 pub enum FeedType {
     Unknown,
     LocalFileSystem,
@@ -26,7 +30,7 @@ pub enum FeedType {
     NuGetV3,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Package {
     pub id: String,
     pub version: String,
@@ -35,6 +39,14 @@ pub struct Package {
 }
 
 impl Package {
+    pub fn new(id: &str) -> Self {
+        Package {
+            id: id.to_string(),
+            version: String::new(),
+            pinned: false,
+            dependencies: None,
+        }
+    }
     // access all the members via getters (immutable refs + copies only)
     pub fn id(&self) -> &str {
         &self.id
@@ -47,7 +59,7 @@ impl Package {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Feed {
     pub name: String,
     pub url: String,
@@ -63,19 +75,38 @@ pub struct Feed {
     pub service_index: Option<nuget3::NuGetV3Index>,
 }
 
-#[derive(Debug, Clone)]
+impl Default for Feed {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            url: String::new(),
+            credential: None,
+            proxy: None,
+            disabled: false,
+            certificate: None,
+            bypass_proxy: false,
+            self_service: false,
+            admin_only: false,
+            priority: 0,
+            feed_type: FeedType::Unknown,
+            service_index: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Credential {
     pub user: String,
     pub pass: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProxySettings {
     pub url: String,
     pub credential: Option<Credential>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OutdatedInfo {
     pub id: String,
     pub local_version: String,
@@ -99,15 +130,31 @@ fn xml_attribs_to_map(
         .collect::<HashMap<String, String>>()
 }
 
+fn attrib_bool(attrib_map: &HashMap<String, String>, key: &str) -> bool {
+    // Chocolatey writes camelCase attributes (bypassProxy, selfService, adminOnly),
+    // but accept snake_case too for hand-edited/legacy configs.
+    let snake_case = key.chars().fold(String::new(), |mut acc, c| {
+        if c.is_ascii_uppercase() {
+            acc.push('_');
+            acc.push(c.to_ascii_lowercase());
+        } else {
+            acc.push(c);
+        }
+        acc
+    });
+    attrib_map
+        .get(key)
+        .or_else(|| attrib_map.get(&snake_case))
+        .map(|v| v == "true")
+        .unwrap_or(false)
+}
+
 fn get_feed_from_source_attribs(
     attrs: &mut quick_xml::events::attributes::Attributes,
 ) -> Option<Feed> {
     let attrib_map = xml_attribs_to_map(attrs);
 
-    let disabled = match attrib_map.get("disabled") {
-        Some(attrib_value) => attrib_value == "true",
-        None => false,
-    };
+    let disabled = attrib_bool(&attrib_map, "disabled");
 
     let name = attrib_map.get("id").unwrap();
     let url = attrib_map.get("value").unwrap();
@@ -133,25 +180,13 @@ fn get_feed_from_source_attribs(
         url: url.clone(),
         credential: cred,
         proxy: None,
-        disabled: disabled,
+        disabled,
         feed_type: FeedType::Unknown,
         service_index: None,
-        certificate: match attrib_map.get("certificate") {
-            Some(c) => Some(c.clone()),
-            None => None,
-        },
-        bypass_proxy: match attrib_map.get("bypass_proxy") {
-            Some(c) => c == "true",
-            None => false,
-        },
-        self_service: match attrib_map.get("self_service") {
-            Some(c) => c == "true",
-            None => false,
-        },
-        admin_only: match attrib_map.get("admin_only") {
-            Some(c) => c == "true",
-            None => false,
-        },
+        certificate: attrib_map.get("certificate").cloned(),
+        bypass_proxy: attrib_bool(&attrib_map, "bypassProxy"),
+        self_service: attrib_bool(&attrib_map, "selfService"),
+        admin_only: attrib_bool(&attrib_map, "adminOnly"),
         priority: match attrib_map.get("priority") {
             Some(c) => c.parse::<i64>().unwrap_or(0),
             None => 0,
@@ -164,24 +199,25 @@ fn get_config_settings_from_attribs(
     attrs: &mut quick_xml::events::attributes::Attributes,
 ) {
     let attrib_map = xml_attribs_to_map(attrs);
-    let val = attrib_map.get("value");
-    if val.is_some() {
-        config_settings.insert(attrib_map.get("key").unwrap().clone(), val.unwrap().clone());
+    if let Some(val) = attrib_map.get("value") {
+        if let Some(key) = attrib_map.get("key") {
+            config_settings.insert(key.clone(), val.clone());
+        }
     }
 }
 
 fn get_chocolatey_dir() -> Result<String, std::env::VarError> {
     let key = "ChocolateyInstall";
     match std::env::var(key) {
-        Ok(val) => Ok(String::from(val)),
+        Ok(val) => Ok(val),
         Err(e) => {
-            eprintln!("failed to get choco dir 'ChocolateyInstall': {}", e);
+            anstream::eprintln!("failed to get choco dir 'ChocolateyInstall': {}", e);
             ::std::process::exit(1)
         }
     }
 }
 
-fn get_choco_sources() -> Result<Vec<Feed>, std::io::Error> {
+pub fn get_choco_sources() -> Result<Vec<Feed>, std::io::Error> {
     let mut sources = Vec::new();
     let choco_dir = get_chocolatey_dir().expect("failed to get choco dir");
     let mut cfg_dir = PathBuf::from(choco_dir);
@@ -228,116 +264,104 @@ fn get_choco_sources() -> Result<Vec<Feed>, std::io::Error> {
                     buf.clear();
                 }
             }
-            Err(e) => println!("{:?}", e),
+            Err(e) => anstream::println!("{:?}", e),
         }
     }
-    // println!("{:#?}", config_settings);
+    // anstream::println!("{:#?}", config_settings);
     let proxy_config = match config_settings.get("proxy") {
         Some(proxy_url) => match proxy_url.is_empty() {
             true => None,
             false => Some(ProxySettings {
                 url: proxy_url.clone(),
-                credential: match config_settings.get("proxyUser") {
-                    Some(proxy_user) => Some(Credential {
+                credential: config_settings
+                    .get("proxyUser")
+                    .map(|proxy_user| Credential {
                         user: proxy_user.clone(),
                         pass: match config_settings.get("proxyPassword") {
                             Some(proxy_pass) => decrypt_choco_config_string(proxy_pass),
                             None => String::new(),
                         },
                     }),
-                    None => None,
-                },
             }),
         },
         None => None,
     };
 
     let mut sources_with_proxy = Vec::new();
-    for s in sources {
-        match s {
-            Some(mut feed) => {
-                feed.proxy = proxy_config.clone();
-                sources_with_proxy.push(feed);
-            }
-            None => {}
-        }
+    for mut feed in sources.into_iter().flatten() {
+        feed.proxy = proxy_config.clone();
+        sources_with_proxy.push(feed);
     }
     Ok(sources_with_proxy)
 }
 
 fn decrypt_choco_config_string(encrypted: &str) -> String {
-    /*
-    fn decrypt_choco_config_string(encrypted: &str) -> String {
-        println_verbose(&format!("decypher '{}'", encrypted));
-
-        // Convert the encrypted base64 string to bytes
-        let encrypted_bytes = base64::decode(encrypted).expect("Failed to decode base64 string");
-
-        // Create a DATA_BLOB for the encrypted data
-        let mut encrypted_blob = DATA_BLOB {
-            cbData: encrypted_bytes.len() as u32,
-            pbData: encrypted_bytes.as_ptr() as *mut u8,
-        };
-
-        // Create an empty DATA_BLOB for the decrypted data
-        let mut decrypted_blob = DATA_BLOB {
-            cbData: 0,
-            pbData: null_mut(),
-        };
-
-        // Convert the optional entropy string to bytes
-        let entropy = CString::new("Chocolatey").expect("Failed to create CString");
-        let mut entropy_blob = DATA_BLOB {
-            cbData: entropy.as_bytes().len() as u32,
-            pbData: entropy.as_ptr() as *mut u8,
-        };
-
-        // Call CryptUnprotectData to decrypt the data
-        let result = unsafe {
-            CryptUnprotectData(
-                &mut encrypted_blob,
-                null_mut(),
-                &mut entropy_blob,
-                null_mut(),
-                null_mut(),
-                0,
-                &mut decrypted_blob,
-            )
-        };
-
-        if result == ERROR_SUCCESS {
-            // Convert the decrypted data to a string
-            let decrypted_bytes = unsafe {
-                std::slice::from_raw_parts(decrypted_blob.pbData, decrypted_blob.cbData as usize)
-            };
-            let decrypted_string = String::from_utf8_lossy(decrypted_bytes).to_string();
-
-            // Free the decrypted data
-            unsafe {
-                winapi::um::winbase::LocalFree(decrypted_blob.pbData as *mut _);
-            }
-
-            decrypted_string
-        } else {
-            panic!("Failed to decrypt data");
-        }
+    if encrypted.trim().is_empty() {
+        return String::new();
     }
-    */
     println_verbose(&format!("decypher '{}'", encrypted));
-    let pwsh = format!(
-        "Add-Type -AssemblyName System.Security;([System.Text.UTF8Encoding]::UTF8.GetString([System.Security.Cryptography.ProtectedData]::Unprotect(([System.Convert]::FromBase64String('{}')),([System.Text.UTF8Encoding]::UTF8.GetBytes('Chocolatey')),[System.Security.Cryptography.DataProtectionScope]::LocalMachine)))",
-        encrypted
-    );
-    let chdec = std::process::Command::new("powershell.exe")
+    // NOTE: keep this script compatible with Windows PowerShell 5.1 (.NET Framework):
+    // - [System.IO.Stream] is abstract, so `[System.IO.Stream]::new(...)` is invalid.
+    // - `Stream.ReadAllBytes()` only exists in .NET Core 3.0+/.NET 5+, not in
+    //   .NET Framework that ships with powershell.exe.
+    // Read the base64 payload from stdin via [Console]::In so it never becomes
+    // part of the PowerShell command line (avoids injection/shell quoting issues).
+    let pwsh_script = "$ErrorActionPreference='Stop';\
+Add-Type -AssemblyName System.Security;\
+[Console]::OutputEncoding=[System.Text.UTF8Encoding]::new($false);\
+$enc=[Console]::In.ReadToEnd().Trim();\
+$bytes=[System.Convert]::FromBase64String($enc);\
+$entropy=[System.Text.UTF8Encoding]::UTF8.GetBytes('Chocolatey');\
+try{$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[System.Security.Cryptography.DataProtectionScope]::LocalMachine)}\
+catch{$plain=[System.Security.Cryptography.ProtectedData]::Unprotect($bytes,$entropy,[System.Security.Cryptography.DataProtectionScope]::CurrentUser)};\
+[System.Text.UTF8Encoding]::UTF8.GetString($plain)";
+    let mut chdec = match std::process::Command::new("powershell.exe")
         .arg("-NoProfile")
+        .arg("-NonInteractive")
         .arg("-ExecutionPolicy")
         .arg("Bypass")
-        .arg(pwsh)
-        .output()
-        .expect("failed to run decypher text");
-    let decrypted = String::from_utf8_lossy(&chdec.stdout);
-    let res = decrypted.trim(); // remove newlines
-    res.to_string()
+        .arg("-Command")
+        .arg(pwsh_script)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(e) => {
+            anstream::eprintln!("failed to spawn powershell for decryption: {}", e);
+            return String::new();
+        }
+    };
+    // Write encrypted value via stdin; dropping the handle closes stdin so ReadToEnd returns.
+
+    use std::io::Write;
+    if let Some(mut stdin) = chdec.stdin.take() {
+        if let Err(e) = stdin.write_all(encrypted.as_bytes()) {
+            anstream::eprintln!(
+                "failed to send config value to powershell for decryption: {}",
+                e
+            );
+        }
+    }
+    let output = match chdec.wait_with_output() {
+        Ok(output) => output,
+        Err(e) => {
+            anstream::eprintln!("failed to run powershell for decryption: {}", e);
+            return String::new();
+        }
+    };
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        anstream::eprintln!(
+            "failed to decrypt Chocolatey config value: {}",
+            stderr.trim()
+        );
+        return String::new();
+    }
+    // the script writes no trailing newline; only strip line endings so passwords keep their spaces
+    let decrypted = String::from_utf8_lossy(&output.stdout);
+    decrypted.trim_end_matches(['\r', '\n']).to_string()
 }
 
 #[cfg(test)]
@@ -352,12 +376,33 @@ mod tests {
         assert!(get_chocolatey_dir().is_ok());
     }
 
+    #[test]
+    fn attrib_bool_accepts_chocolatey_attribute_casing() {
+        let mut attrs = HashMap::new();
+        attrs.insert("bypassProxy".to_string(), "true".to_string());
+        attrs.insert("selfService".to_string(), "true".to_string());
+        attrs.insert("adminOnly".to_string(), "false".to_string());
+
+        assert!(attrib_bool(&attrs, "bypassProxy"));
+        assert!(attrib_bool(&attrs, "selfService"));
+        assert!(!attrib_bool(&attrs, "adminOnly"));
+        assert!(!attrib_bool(&attrs, "missing"));
+    }
+
+    #[test]
+    fn attrib_bool_accepts_snake_case_attributes() {
+        let mut attrs = HashMap::new();
+        attrs.insert("bypass_proxy".to_string(), "true".to_string());
+
+        assert!(attrib_bool(&attrs, "bypassProxy"));
+    }
+
     #[tokio::test]
     async fn get_choco_sources_test() {
         let sources = get_choco_sources();
         assert!(sources.is_ok());
         let sources = sources.unwrap();
-        sources.iter().cloned().for_each(|s| {
+        sources.iter().for_each(|s| {
             assert!(!s.name.is_empty());
             assert!(!s.url.is_empty());
         });
@@ -365,14 +410,14 @@ mod tests {
         let choco_source: &Feed = sources.iter().find(|s| s.name == "chocolatey").unwrap();
 
         assert_eq!(choco_source.name, "chocolatey");
-        assert_eq!(choco_source.url, "https://chocolatey.org/api/v2");
+        let normalized_choco_url = choco_source.url.trim_end_matches('/');
+        assert_eq!(normalized_choco_url, "https://chocolatey.org/api/v2");
         assert_eq!(choco_source.priority, 101);
-        assert_eq!(choco_source.admin_only, false);
-        assert_eq!(choco_source.bypass_proxy, false);
+        assert!(!choco_source.admin_only);
+        assert!(!choco_source.bypass_proxy);
         assert_eq!(choco_source.certificate, None);
         assert!(choco_source.credential.is_none());
         // the FeedType is only evaluated when needed/actually used
         assert_eq!(choco_source.feed_type, FeedType::Unknown);
-        // TODO: verify choco_source.evaluate_feed_type works correctly
     }
 }

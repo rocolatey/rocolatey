@@ -1,18 +1,14 @@
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
+$toolsPath = Split-Path -Parent $MyInvocation.MyCommand.Definition
 
-# 'Get-ChocolateyPath' is only available starting in choco 1.2+
-# ... thus we cannot rely on it being available :-/
-# $pkgBase = Get-ChocolateyPath -PathType 'PackagePath'
-$rocoTabCompletion = Join-Path $env:ChocolateyInstall "lib\${env:ChocolateyPackageName}\tools\RocoTabCompletion.psm1"
-if ($profile -And (Test-Path $profile)) {
-  if (-Not ((Get-Content $profile) -match "### RocolateyTabCompletion ###")) {
-    @"
-`n
+$rocoTabCompletion = Join-Path $toolsPath 'RocoTabCompletion.psm1'
+if ($profile -and (Test-Path $profile)) {
+	$profileContent = Get-Content -Path $profile -Raw
+	if ($profileContent -notmatch '### RocolateyTabCompletion ###') {
+		@"
+
 ### RocolateyTabCompletion ###
-`$RocolateyProfile = "$rocoTabCompletion"
-if (Test-Path(`$RocolateyProfile)) {
-  Import-Module "`$RocolateyProfile"
-}`n
-"@ | Out-File $profile -Append -Encoding utf8
-  }
+Import-Module "$rocoTabCompletion" -ErrorAction SilentlyContinue
+"@ | Out-File -FilePath $profile -Append -Encoding utf8
+	}
 }

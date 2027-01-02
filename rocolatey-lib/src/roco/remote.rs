@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::future::Future;
 use tokio;
 
 use crate::roco::{get_choco_sources, Feed, FeedType, OutdatedInfo, Package};
@@ -33,11 +34,7 @@ impl Feed {
                 if resp.status().is_success() {
                     let content = resp.text().await.unwrap();
                     let v: Result<serde_json::Value, _> = serde_json::from_str(&content);
-                    if v.is_ok() {
-                        Some(v.unwrap())
-                    } else {
-                        None
-                    }
+                    v.ok()
                 } else {
                     None
                 }
@@ -45,10 +42,10 @@ impl Feed {
             false => None,
         };
 
-        if service_index.is_some() {
+        if let Some(idx) = service_index {
             println_verbose(&format!("feed {} looks like NuGet V3", self.name));
             self.feed_type = FeedType::NuGetV3;
-            self.service_index = nuget3::read_service_index(service_index.unwrap());
+            self.service_index = nuget3::read_service_index(idx);
         } else {
             println_verbose(&format!("feed {} is most likely NuGet V2", self.name));
             self.feed_type = FeedType::NuGetV2;
@@ -61,19 +58,16 @@ impl Feed {
 
 pub(crate) fn build_reqwest(feed: &Feed) -> reqwest::Client {
     let mut builder: reqwest::ClientBuilder = reqwest::Client::builder();
-    if feed.proxy.is_some() {
-        let proxy_settings = feed.proxy.as_ref().unwrap();
+    if let Some(proxy_settings) = feed.proxy.as_ref() {
         let mut proxy = reqwest::Proxy::all(&proxy_settings.url).unwrap();
-        if proxy_settings.credential.is_some() {
-            let credential = proxy_settings.credential.as_ref().unwrap();
+        if let Some(credential) = proxy_settings.credential.as_ref() {
             proxy = proxy.basic_auth(&credential.user, &credential.pass);
         }
         builder = builder.proxy(proxy);
     }
     let mut headers = reqwest::header::HeaderMap::new();
 
-    if feed.credential.is_some() {
-        let cred = feed.credential.as_ref().unwrap();
+    if let Some(cred) = feed.credential.as_ref() {
         let cred = http_auth_basic::Credentials::new(&cred.user, &cred.pass);
         headers.insert(
             reqwest::header::AUTHORIZATION,
@@ -89,97 +83,288 @@ pub(crate) fn build_reqwest(feed: &Feed) -> reqwest::Client {
         .unwrap()
 }
 
+async fn run_on_runtime<F: Future>(future: F) -> F::Output {
+    if tokio::runtime::Handle::try_current().is_err() {
+        let rt = tokio::runtime::Runtime::new().expect("failed to create tokio runtime");
+        rt.block_on(future)
+    } else {
+        future.await
+    }
+}
+
+fn merge_remote_packages(target: &mut HashMap<String, Package>, packages: Vec<Package>) {
+    for p in packages {
+        let lowercase_id = p.id.to_lowercase();
+        if let Some(existing) = target.get(&lowercase_id) {
+            if !semver::is_newer(&p.version, &existing.version) {
+                continue;
+            }
+        }
+        target.insert(lowercase_id, p);
+    }
+}
+
+fn chunk_size_for_items(item_count: usize, feed_count: usize) -> usize {
+    let num_threads = num_cpus::get().max(1);
+    let num_parts = std::cmp::max(
+        2,
+        std::cmp::min(num_threads, num_threads / feed_count.max(1)),
+    );
+    item_count.div_ceil(num_parts).max(1)
+}
+
+async fn get_feeds() -> Vec<Feed> {
+    let inner = async move {
+        let remote_feeds = get_choco_sources().expect("failed to get choco feeds");
+        let remote_feeds: Vec<Feed> = remote_feeds.into_iter().filter(|f| !f.disabled).collect();
+
+        println_verbose(&format!(
+            "ssl checks are {}",
+            if is_ssl_required() {
+                "required"
+            } else {
+                "disabled"
+            }
+        ));
+
+        // call feed.evaluate_feed_type() on each feed in remote_feeds (await!)
+        let tasks: Vec<_> = remote_feeds
+            .into_iter()
+            .map(|mut feed| {
+                tokio::spawn(async {
+                    // -> feed may not be reachable / get it out of the way asap.
+                    _ = feed.evaluate_feed_type().await;
+                    feed
+                })
+            })
+            .collect();
+        // await the tasks for resolve's to complete and give back our items
+        let mut feeds = vec![];
+        for task in tasks {
+            feeds.push(task.await.unwrap());
+        }
+        feeds
+    };
+
+    run_on_runtime(inner).await
+}
+
 async fn get_latest_remote_packages_on_feed(
-    pkgs: &Vec<Package>,
+    pkgs: &[Package],
     feed: &Feed,
     prerelease: bool,
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
-    let res = match &feed.feed_type {
+    match &feed.feed_type {
         FeedType::LocalFileSystem => {
-            let nupkg_files = local::get_nupkgs_from_path(pkgs, feed, prerelease);
-            match nupkg_files.is_ok() {
-                true => Ok(nupkg_files.unwrap()),
-                false => Err(format!(
+            local::get_nupkgs_from_path(pkgs, feed, prerelease).map_err(|_| {
+                format!(
                     "failed to read package info from file system '{}'",
                     feed.url
-                ))?,
-            }
+                )
+                .into()
+            })
         }
-        FeedType::NuGetV2 => {
-            let packages = nuget2::get_remote_packages(pkgs, feed, prerelease).await;
-            match packages.is_ok() {
-                true => Ok(packages.unwrap()),
-                false => Err(format!(
+        FeedType::NuGetV2 => nuget2::get_remote_packages(pkgs, feed, prerelease)
+            .await
+            .map_err(|_| {
+                format!(
                     "failed to receive packages from NuGet v2 feed '{}'",
                     feed.url
-                ))?,
-            }
-        }
-        FeedType::NuGetV3 => {
-            let packages = nuget3::get_remote_packages(pkgs, feed, prerelease).await;
-            match packages.is_ok() {
-                true => Ok(packages.unwrap()),
-                false => Err(format!(
+                )
+                .into()
+            }),
+        FeedType::NuGetV3 => nuget3::get_remote_packages(pkgs, feed, prerelease)
+            .await
+            .map_err(|_| {
+                format!(
                     "failed to receive packages from NuGet v3 feed '{}'",
                     feed.url
-                ))?,
-            }
+                )
+                .into()
+            }),
+        FeedType::Unknown => Err(format!(
+            "cannot communicate with unknown feed type, please check feed '{}'",
+            feed.name
+        )
+        .into()),
+    }
+}
+
+async fn find_latest_remote_packages_on_feed(
+    search_terms: &[String],
+    feed: &Feed,
+    prerelease: bool,
+    pagination: Option<(u32, u32)>,
+) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
+    match &feed.feed_type {
+        FeedType::LocalFileSystem => Err(format!(
+            "cannot search remote packages on local filesystem feed '{}'",
+            feed.url
+        )
+        .into()),
+        FeedType::NuGetV2 => {
+            let (skip, take) = pagination.unwrap_or((0, 30));
+            nuget2::find_remote_packages(search_terms, feed, prerelease, skip, take)
+                .await
+                .map_err(|_| {
+                    format!(
+                        "failed to receive packages from NuGet v2 feed '{}'",
+                        feed.url
+                    )
+                    .into()
+                })
+        }
+        FeedType::NuGetV3 => {
+            let (skip, take) = pagination.unwrap_or((0, 0));
+            nuget3::find_remote_packages(search_terms, feed, prerelease, skip, take)
+                .await
+                .map_err(|_| {
+                    format!(
+                        "failed to receive packages from NuGet v3 feed '{}'",
+                        feed.url
+                    )
+                    .into()
+                })
         }
         FeedType::Unknown => Err(format!(
             "cannot communicate with unknown feed type, please check feed '{}'",
             feed.name
-        ))?,
-    };
-    res
+        )
+        .into()),
+    }
 }
 
-async fn get_latest_remote_packages(
-    pkgs: &Vec<Package>,
+pub async fn get_latest_remote_packages(
+    pkgs: &[Package],
     limit_output: bool,
-    feeds: &Vec<Feed>,
+    feeds: &[Feed],
     prerelease: bool,
 ) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
     let mut remote_pkgs: HashMap<String, Package> = HashMap::new();
 
-    let num_threads = num_cpus::get();
-    let num_parts = std::cmp::max(2, std::cmp::min(num_threads, num_threads / feeds.len()));
-    let chunk_size = (pkgs.len() + num_parts - 1) / num_parts;
+    let chunk_size = chunk_size_for_items(pkgs.len(), feeds.len());
 
-    let mut tasks = vec![];
-    let feeds = feeds.clone();
+    let inner = async move {
+        let mut tasks = vec![];
+        let feeds = feeds.to_vec();
 
-    for f in feeds {
-        for chunk in pkgs.chunks(chunk_size) {
-            let pkgs = chunk.to_vec();
-            let feed = f.clone();
-            tasks.push(tokio::spawn(async move {
-                let pkgs = get_latest_remote_packages_on_feed(&pkgs, &feed, prerelease)
-                    .await
-                    .unwrap_or_else(|e| {
-                        if !limit_output {
-                            eprintln!("failed to fetch packages: {}", e)
-                        }
-                        vec![]
-                    });
-                pkgs
-            }));
-        }
-    }
-
-    for t in tasks {
-        let pkgs = t.await.unwrap();
-        for p in pkgs {
-            let lowercase_id = p.id.to_lowercase();
-            if remote_pkgs.contains_key(&lowercase_id) {
-                let remote_version = &remote_pkgs.get(&lowercase_id).unwrap().version;
-                if !semver::is_newer(&p.version, remote_version) {
-                    continue;
-                }
+        for f in feeds {
+            for chunk in pkgs.chunks(chunk_size) {
+                let pkgs = chunk.to_vec();
+                let feed = f.clone();
+                tasks.push(tokio::spawn(async move {
+                    get_latest_remote_packages_on_feed(&pkgs, &feed, prerelease)
+                        .await
+                        .unwrap_or_else(|e| {
+                            if !limit_output {
+                                anstream::eprintln!("failed to fetch packages: {}", e)
+                            }
+                            vec![]
+                        })
+                }));
             }
-            remote_pkgs.insert(lowercase_id, p);
         }
-    }
-    Ok(remote_pkgs)
+
+        for t in tasks {
+            merge_remote_packages(&mut remote_pkgs, t.await.unwrap());
+        }
+        Ok(remote_pkgs)
+    };
+
+    run_on_runtime(inner).await
+}
+
+pub async fn find_latest_remote_packages(
+    search_terms: &[String],
+    limit_output: bool,
+    feeds: &[Feed],
+    prerelease: bool,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    find_latest_remote_packages_impl(search_terms, limit_output, feeds, prerelease, None).await
+}
+
+/// Paginated search: asks each feed for `take` results starting at `skip`.
+///
+/// Unlike [`find_latest_remote_packages`], search terms are not split across
+/// parallel requests, because `skip`/`take` apply to the whole query on a feed.
+pub async fn find_latest_remote_packages_paged(
+    search_terms: &[String],
+    limit_output: bool,
+    feeds: &[Feed],
+    prerelease: bool,
+    skip: u32,
+    take: u32,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    find_latest_remote_packages_impl(
+        search_terms,
+        limit_output,
+        feeds,
+        prerelease,
+        Some((skip, take)),
+    )
+    .await
+}
+
+async fn find_latest_remote_packages_impl(
+    search_terms: &[String],
+    limit_output: bool,
+    feeds: &[Feed],
+    prerelease: bool,
+    pagination: Option<(u32, u32)>,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    let mut remote_pkgs: HashMap<String, Package> = HashMap::new();
+
+    let inner = async move {
+        let mut tasks = vec![];
+        let feeds = feeds.to_vec();
+
+        let chunks: Vec<Vec<String>> = if pagination.is_some() {
+            vec![search_terms.to_vec()]
+        } else {
+            let chunk_size = chunk_size_for_items(search_terms.len(), feeds.len());
+            search_terms
+                .chunks(chunk_size)
+                .map(|chunk| chunk.to_vec())
+                .collect()
+        };
+
+        for f in feeds {
+            for chunk in &chunks {
+                let terms = chunk.clone();
+                let feed = f.clone();
+                tasks.push(tokio::spawn(async move {
+                    find_latest_remote_packages_on_feed(&terms, &feed, prerelease, pagination)
+                        .await
+                        .unwrap_or_else(|e| {
+                            if !limit_output {
+                                anstream::eprintln!("failed to fetch packages: {}", e)
+                            }
+                            vec![]
+                        })
+                }));
+            }
+        }
+
+        for t in tasks {
+            merge_remote_packages(&mut remote_pkgs, t.await.unwrap());
+        }
+        Ok(remote_pkgs)
+    };
+
+    run_on_runtime(inner).await
+}
+
+pub async fn find_packages(
+    pkg_ids: &Vec<&str>,
+    limit_output: bool,
+    prerelease: bool,
+) -> Result<HashMap<String, Package>, Box<dyn std::error::Error>> {
+    let terms: Vec<String> = pkg_ids.iter().map(|s| s.to_string()).collect();
+
+    let found_pkgs =
+        find_latest_remote_packages(&terms, limit_output, &get_feeds().await, prerelease).await?;
+
+    Ok(found_pkgs)
 }
 
 pub async fn get_outdated_packages(
@@ -190,52 +375,16 @@ pub async fn get_outdated_packages(
     ignore_unfound: bool,
 ) -> (i32, Vec<OutdatedInfo>) {
     // foreach local package, compare remote version number
-    let mut local_packages = local::get_local_packages().expect("failed to get local package list");
-    if "all" != pkg {
-        local_packages = local_packages
-            .into_iter()
-            .filter(|p| p.id() == pkg)
-            .collect();
-        if local_packages.len() == 0 {
-            panic!("package '{}' not present in local packages.", pkg);
-        }
-    }
-    let remote_feeds = get_choco_sources().expect("failed to get choco feeds");
-    let remote_feeds: Vec<Feed> = remote_feeds
-        .into_iter()
-        .filter(|f| f.disabled == false)
-        .collect();
+    let (local_packages, _) =
+        local::get_local_packages(pkg).expect("failed to get local package list");
 
-    println_verbose(&format!(
-        "ssl checks are {}",
-        if is_ssl_required() {
-            "required"
-        } else {
-            "disabled"
-        }
-    ));
-
-    // call feed.evaluate_feed_type() on each feed in remote_feeds (await!)
-    let tasks: Vec<_> = remote_feeds
-        .into_iter()
-        .map(|mut feed| {
-            tokio::spawn(async {
-                // TODO: implement error handling
-                // -> feed may not be reachable / get it out of the way asap.
-                _ = feed.evaluate_feed_type().await;
-                feed
-            })
-        })
-        .collect();
-    // await the tasks for resolve's to complete and give back our items
-    let mut feeds = vec![];
-    for task in tasks {
-        feeds.push(task.await.unwrap());
+    if local_packages.is_empty() {
+        return (0, Vec::new());
     }
-    let remote_feeds = feeds;
+    let feeds = get_feeds().await;
 
     let latest_packages =
-        get_latest_remote_packages(&local_packages, limit_output, &remote_feeds, prerelease)
+        get_latest_remote_packages(&local_packages, limit_output, &feeds, prerelease)
             .await
             .expect("failed to get remote package list");
 
@@ -279,7 +428,7 @@ pub async fn get_outdated_packages(
         };
     }
 
-    oi.sort_by(|a, b| a.id.to_lowercase().cmp(&b.id.to_lowercase()));
+    oi.sort_by_key(|a| a.id.to_lowercase());
 
     (warning_count, oi)
 }
@@ -332,25 +481,26 @@ pub async fn get_outdated_packages_text(
         ));
         if warning_count > 0 {
             res.push_str(&format!(" {} package(s) had warnings.\n", warning_count));
-            res.push_str(&format!("Warnings:\n"));
+            res.push_str("Warnings:\n");
             res.push_str(&warnings);
         }
     }
     res
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn invoke_package_bulk_request(
     pkgs: &[Package],
 
     feed: &Feed,
-    query_string_base: &String,
+    query_string_base: &str,
 
     max_batch_size: u32,
     pkg_query_fmt: fn(pkg: &Package) -> String,
-    query_str_delim: &String,
-    query_str_end: &String,
+    query_str_delim: &str,
+    query_str_end: &str,
 
-    batch_res_processor: fn(pkgs: &mut Vec<Package>, batch_res: &String),
+    batch_res_processor: fn(pkgs: &mut Vec<Package>, batch_res: &str),
 ) -> Result<Vec<Package>, Box<dyn std::error::Error>> {
     let mut pkgs_res: Vec<Package> = Vec::new();
 
@@ -365,7 +515,7 @@ pub(crate) async fn invoke_package_bulk_request(
             Err("failed to execute bulk query, communication failed.")?
         }
 
-        let mut query_string = format!("{}", query_string_base);
+        let mut query_string = query_string_base.to_string();
         let mut batch_size = 0;
         let last_query_package_idx = curr_pkg_idx;
 
@@ -382,14 +532,14 @@ pub(crate) async fn invoke_package_bulk_request(
                 || curr_pkg_idx == pkgs.len()
                 || batch_size >= max_batch_size
             {
-                query_string.push_str(&query_str_end);
+                query_string.push_str(query_str_end);
                 break;
             }
-            query_string.push_str(&query_str_delim);
+            query_string.push_str(query_str_delim);
         }
 
         println_verbose(&format!(" -> GET: {}", query_string));
-        let client = build_reqwest(&feed);
+        let client = build_reqwest(feed);
         let resp = client.get(&query_string).send().await?;
 
         if !resp.status().is_success() {
@@ -402,7 +552,7 @@ pub(crate) async fn invoke_package_bulk_request(
 
         // if we get a client err response - try reducing url length (first)
         if resp.status().is_client_error() {
-            max_url_len = max_url_len / 2;
+            max_url_len /= 2;
             println_verbose(&format!("  reduced max url length: {}", max_url_len));
             curr_pkg_idx = last_query_package_idx;
             continue;

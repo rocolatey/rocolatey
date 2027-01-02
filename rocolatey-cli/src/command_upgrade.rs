@@ -1,5 +1,8 @@
 use rocolatey_lib::roco::remote::get_outdated_packages;
-use std::process::{Command, Stdio};
+use rocolatey_lib::server::{RocoServerOutdatedRequest, RocoServerOutdatedResponse};
+
+use crate::choco_command::run_choco_and_exit;
+use crate::remote_output::{fetch_remote, RemoteMethod, RemoteRequest};
 
 pub async fn upgrade(matches: &clap::ArgMatches) {
     rocolatey_lib::set_verbose_mode(matches.get_flag("verbose"));
@@ -8,48 +11,54 @@ pub async fn upgrade(matches: &clap::ArgMatches) {
     let pre = matches.get_flag("prerelease");
     let pkg = matches.get_one::<String>("pkg").unwrap();
 
-    let (_, outdated_packages) = get_outdated_packages(pkg, r, pre, true, true).await;
+    let (use_server, _) = rocolatey_lib::server::get_server_ip();
+    let outdated_packages = if use_server {
+        let request_body = serde_json::to_string(&RocoServerOutdatedRequest {
+            pkg: pkg.to_owned(),
+            pre,
+            ignore_pinned: true,
+            ignore_unfound: true,
+        })
+        .expect("serialize outdated request");
 
-    let package_names: Vec<&str> = outdated_packages
+        let Some(response) = fetch_remote::<RocoServerOutdatedResponse>(RemoteRequest {
+            endpoint: "/outdated/json",
+            body: request_body,
+            method: RemoteMethod::Post,
+            json: false,
+            fetch_error: "Error fetching outdated packages from server",
+            parse_error: "Error parsing outdated response from server",
+        })
+        .await
+        else {
+            return;
+        };
+        response.data
+    } else {
+        get_outdated_packages(pkg, r, pre, true, true).await.1
+    };
+
+    let mut package_names: Vec<&str> = outdated_packages
         .iter()
         .map(|pkg| pkg.id.as_str())
         .collect();
 
-    if package_names.is_empty() {
-        println!("No outdated packages found.");
+    if pkg == "all" && package_names.is_empty() {
+        anstream::println!("No outdated packages found.");
         return;
     }
 
-    let mut choco_args = vec!["upgrade", "--ignore-http-cache", "-y"];
-
-    if pre {
-        choco_args.push("--pre");
+    if pkg != "all" {
+        package_names = vec![pkg.as_str()];
     }
 
-    if r {
-        choco_args.push("-r");
-    }
-
-    if rocolatey_lib::is_verbose_mode() {
-        choco_args.push("-v");
-    }
-
-    let status = Command::new("choco")
-        .args(&choco_args)
-        .args(&package_names)
-        .stdin(Stdio::inherit())
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .expect("Failed to start elevated choco upgrade process")
-        .success();
-
-    if status {
-        println!(
-            "Successfully upgraded packages: {}",
-            package_names.join(", ")
-        );
-    } else {
-        eprintln!("Failed to upgrade packages: {}", package_names.join(", "));
-    }
+    run_choco_and_exit(
+        "upgrade",
+        &package_names,
+        pre,
+        r,
+        |names| format!("Successfully upgraded packages: {}", names),
+        |names, code| format!("Failed to upgrade packages: {} (exit code={})", names, code),
+    )
+    .await;
 }
