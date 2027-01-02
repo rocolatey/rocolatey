@@ -156,11 +156,6 @@ pub fn server_audit_log_path() -> PathBuf {
     super::default_server_trust_dir().join(AUDIT_LOG_FILENAME)
 }
 
-/// Default client-side audit log path (same trust directory as client materials).
-pub fn client_audit_log_path() -> PathBuf {
-    super::default_client_trust_dir().join(AUDIT_LOG_FILENAME)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

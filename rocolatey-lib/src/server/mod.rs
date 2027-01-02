@@ -228,15 +228,6 @@ pub fn default_server_key_path() -> PathBuf {
 pub fn default_server_authorized_keys_path() -> PathBuf {
     default_server_trust_dir().join(ROCO_SERVER_AUTHORIZED_KEYS_FILE)
 }
-pub fn default_server_rotation_state_path() -> PathBuf {
-    default_server_trust_dir().join(ROCO_SERVER_ROTATION_STATE_FILE)
-}
-pub fn default_server_continuity_proof_path() -> PathBuf {
-    default_server_trust_dir().join(ROCO_SERVER_CONTINUITY_PROOF_FILE)
-}
-pub fn default_client_rotation_state_path() -> PathBuf {
-    default_client_trust_dir().join(ROCO_CLIENT_ROTATION_STATE_FILE)
-}
 #[derive(Debug, Clone)]
 pub struct ServerTlsConfig {
     pub cert_path: PathBuf,
@@ -259,15 +250,6 @@ impl ServerTlsConfig {
     }
     pub fn authorized_keys_exist(&self) -> bool {
         self.authorized_keys_path.exists()
-    }
-    pub fn read_cert_pem(&self) -> Result<Vec<u8>, std::io::Error> {
-        std::fs::read(&self.cert_path)
-    }
-    pub fn read_key_pem(&self) -> Result<Vec<u8>, std::io::Error> {
-        std::fs::read(&self.key_path)
-    }
-    pub fn read_authorized_keys(&self) -> Result<String, std::io::Error> {
-        std::fs::read_to_string(&self.authorized_keys_path)
     }
     pub fn rotation_state_path(&self) -> PathBuf {
         self.cert_path
@@ -331,12 +313,6 @@ impl ClientTlsConfig {
     }
     pub fn known_server_keys_exist(&self) -> bool {
         self.known_server_keys_path.exists()
-    }
-    pub fn read_cert_pem(&self) -> Result<Vec<u8>, std::io::Error> {
-        std::fs::read(&self.cert_path)
-    }
-    pub fn read_key_pem(&self) -> Result<Vec<u8>, std::io::Error> {
-        std::fs::read(&self.key_path)
     }
     pub fn read_known_server_keys(&self) -> Result<String, std::io::Error> {
         std::fs::read_to_string(&self.known_server_keys_path)

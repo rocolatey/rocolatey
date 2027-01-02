@@ -1,8 +1,7 @@
-use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::{RocoServerDenyCode, RocoServerDenyResponse, ROCO_SERVER_SCHEMA_VERSION};
-use super::{fingerprint_from_cert, load_authorized_keys, short_fingerprint};
+use super::{fingerprint_from_cert, short_fingerprint};
 
 pub const MAX_CLOCK_SKEW_SECONDS: i64 = 8 * 60;
 
@@ -63,75 +62,69 @@ pub fn build_deny_response(
     }
 }
 
-/// Check client authorization for a protected route.
-/// Returns None if authorized, Some(deny_response) if unauthorized.
-pub fn check_authorization(
+/// Check a verified client certificate fingerprint against a pre-loaded set of
+/// authorized fingerprints. Returns `None` if authorized, `Some(deny_response)` otherwise.
+pub fn check_fingerprint_authorization(
     request_id: String,
-    cert_pem: Option<&[u8]>,
-    authorized_keys_path: &Path,
-) -> Result<Option<RocoServerDenyResponse>, Box<dyn std::error::Error>> {
-    let authorized_keys = load_authorized_keys(authorized_keys_path)?;
-    check_authorization_with_keys(request_id, cert_pem, &authorized_keys)
+    cert_fingerprint: &str,
+    authorized_keys: &[String],
+) -> Option<RocoServerDenyResponse> {
+    if authorized_keys.is_empty() {
+        return Some(build_deny_response(
+            request_id,
+            RocoServerDenyCode::NotEnrolledClient,
+            format!(
+                "Server is in empty enrollment mode. Your client (fingerprint: {}) is not yet enrolled.",
+                short_fingerprint(cert_fingerprint)
+            ),
+            Some(cert_fingerprint),
+            Some(format!(
+                "Server has no authorized clients. An administrator must add your client fingerprint to the authorized_keys file. Your fingerprint is: {}",
+                cert_fingerprint
+            )),
+        ));
+    }
+
+    if !authorized_keys.iter().any(|key| key == cert_fingerprint) {
+        return Some(build_deny_response(
+            request_id,
+            RocoServerDenyCode::NotEnrolledClient,
+            format!(
+                "Client certificate not authorized. Fingerprint: {}",
+                short_fingerprint(cert_fingerprint)
+            ),
+            Some(cert_fingerprint),
+            Some(format!(
+                "This client is not enrolled for remote access. Contact your administrator to add your fingerprint to the authorized keys: {}",
+                cert_fingerprint
+            )),
+        ));
+    }
+
+    None
 }
 
-/// Check client authorization against a pre-loaded set of authorized fingerprints.
-/// Use this overload when keys are already cached (e.g. via AuthorizedKeysRuntime)
-/// to avoid redundant per-request file I/O.
+/// Check client authorization from a PEM certificate against a pre-loaded set of
+/// authorized fingerprints.
 pub fn check_authorization_with_keys(
     request_id: String,
     cert_pem: Option<&[u8]>,
     authorized_keys: &[String],
 ) -> Result<Option<RocoServerDenyResponse>, Box<dyn std::error::Error>> {
-    // Check if client certificate is present
-    let cert_pem = match cert_pem {
-        Some(cert) => cert,
-        None => {
-            return Ok(Some(build_deny_response(
-                request_id,
-                RocoServerDenyCode::ClientCertificateMissing,
-                "Client certificate is required for this endpoint".to_string(),
-                None,
-                Some("Please generate a client certificate and establish a mutual TLS connection. Use 'roco server --gen-cert' to generate client credentials.".to_string()),
-            )));
-        }
+    let Some(cert_pem) = cert_pem else {
+        return Ok(Some(build_deny_response(
+            request_id,
+            RocoServerDenyCode::ClientCertificateMissing,
+            "Client certificate is required for this endpoint".to_string(),
+            None,
+            Some("Please generate a client certificate and establish a mutual TLS connection. Use 'roco server --gen-cert' to generate client credentials.".to_string()),
+        )));
     };
 
-    // Compute fingerprint from certificate
     let cert_fingerprint = fingerprint_from_cert(cert_pem)?;
-
-    // Check if in empty enrollment mode
-    if authorized_keys.is_empty() {
-        return Ok(Some(build_deny_response(
-            request_id,
-            RocoServerDenyCode::NotEnrolledClient,
-            format!(
-                "Server is in empty enrollment mode. Your client (fingerprint: {}) is not yet enrolled.",
-                short_fingerprint(&cert_fingerprint)
-            ),
-            Some(&cert_fingerprint),
-            Some(format!(
-                "Server has no authorized clients. An administrator must add your client fingerprint to the authorized_keys file. Your fingerprint is: {}",
-                cert_fingerprint
-            )),
-        )));
-    }
-
-    // Check if client is authorized
-    if !authorized_keys.contains(&cert_fingerprint) {
-        return Ok(Some(build_deny_response(
-            request_id,
-            RocoServerDenyCode::NotEnrolledClient,
-            format!(
-                "Client certificate not authorized. Fingerprint: {}",
-                short_fingerprint(&cert_fingerprint)
-            ),
-            Some(&cert_fingerprint),
-            Some(format!(
-                "This client is not enrolled for remote access. Contact your administrator to add your fingerprint to the authorized keys: {}",
-                cert_fingerprint
-            )),
-        )));
-    }
-
-    Ok(None) // Client is authorized
+    Ok(check_fingerprint_authorization(
+        request_id,
+        &cert_fingerprint,
+        authorized_keys,
+    ))
 }

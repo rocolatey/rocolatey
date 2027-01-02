@@ -43,8 +43,8 @@ pub fn println_verbose(text: &str) {
 ///   may be treated as the command name).
 /// - `package_names`: Package names appended to the command arguments.
 ///
-/// Returns `true` if the invoked execution path (local or server) reports
-/// success, `false` on failure.
+/// Returns the exit code of the invoked execution path (local or server),
+/// or `-1` when no exit code is available.
 pub async fn run_choco(choco_args: &[&str], package_names: &[&str]) -> i32 {
     // If we are already elevated, run locally (preferred for admin access).
     if crate::is_elevated().unwrap_or(false) {
@@ -83,8 +83,7 @@ pub async fn run_choco(choco_args: &[&str], package_names: &[&str]) -> i32 {
 /// - Inherits `stdin`, `stdout`, and `stderr` from the parent process,
 ///   so output and errors are streamed live to the caller's console
 ///   (they are not captured or returned).
-/// - Blocks until the process exits and returns `true` if the
-///   process exited successfully (`exit code == 0`).
+/// - Blocks until the process exits and returns its exit code (`-1` if unavailable).
 ///
 /// Note: inheriting `stdin` allows interactive prompts from `choco.exe`.
 async fn run_local(choco_args: &[&str], package_names: &[&str]) -> i32 {
@@ -98,58 +97,6 @@ async fn run_local(choco_args: &[&str], package_names: &[&str]) -> i32 {
         .expect("Failed to run choco command");
 
     status.code().unwrap_or(-1)
-}
-
-/// Returns Ok(true) if the current user/process is allowed to elevate,
-/// Ok(false) if not allowed, Err(...) on unexpected failures.
-/// Unix: true if uid==0 or `sudo -n true` succeeds.
-/// Windows: true if group list contains Administrators (SID S-1-5-32-544 or name).
-pub fn can_elevate() -> Result<bool, String> {
-    #[cfg(unix)]
-    {
-        // fast check: are we already root?
-        match Command::new("id").arg("-u").output() {
-            Ok(out) if out.status.success() => {
-                let uid = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                if uid == "0" {
-                    return Ok(true);
-                }
-            }
-            Ok(_) => {}
-            Err(e) => return Err(format!("failed to run `id -u`: {}", e)),
-        }
-
-        // try passwordless sudo (non-interactive)
-        match Command::new("sudo").arg("-n").arg("true").output() {
-            Ok(out) => Ok(out.status.success()),
-            Err(e) => Err(format!("failed to run `sudo -n true`: {}", e)),
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        match Command::new("whoami").arg("/groups").output() {
-            Ok(out) if out.status.success() => {
-                let text = String::from_utf8_lossy(&out.stdout).to_lowercase();
-                // check for Administrators SID or the group name
-                if text.contains("s-1-5-32-544") || text.contains("administrators") {
-                    Ok(true)
-                } else {
-                    Ok(false)
-                }
-            }
-            Ok(out) => {
-                let err = String::from_utf8_lossy(&out.stderr);
-                Err(format!("whoami returned non-zero: {}", err))
-            }
-            Err(e) => Err(format!("failed to run `whoami /groups`: {}", e)),
-        }
-    }
-
-    #[cfg(not(any(unix, windows)))]
-    {
-        Err("unsupported platform".into())
-    }
 }
 
 /// Returns Ok(true) if the current process is already elevated,

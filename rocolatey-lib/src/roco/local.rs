@@ -360,8 +360,7 @@ mod tests {
 
     #[test]
     fn get_package_from_nuspec_test() {
-        // TODO: look up if package ids are case-sensitive or not
-        // NOTE: would need to normalize across local/v2/v3 sources
+        // NOTE: package ID case sensitivity would need to be normalized across local/v2/v3 sources
         // iirc ProGet does 'support' case-sensitive package IDs
         let mut choco_lib_path = PathBuf::from(
             get_chocolatey_dir().expect("env:ChocolateyInstall must be set during tests!"),

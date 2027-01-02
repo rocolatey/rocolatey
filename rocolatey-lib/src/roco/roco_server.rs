@@ -8,63 +8,65 @@ use crate::server::{
 };
 use reqwest::ClientBuilder;
 
-fn client_fingerprint_header_value(
-    tls_config: &ClientTlsConfig,
-) -> Result<String, Box<dyn std::error::Error>> {
-    let cert_pem = std::fs::read(&tls_config.cert_path)?;
-    crate::bootstrap::fingerprint_full(&cert_pem)
-}
-
 fn build_client_with_config(
     tls_config: &ClientTlsConfig,
 ) -> Result<reqwest::Client, Box<dyn std::error::Error>> {
-    if client_tls::client_tls_materials_exist(&tls_config.cert_path, &tls_config.key_path) {
-        // Pinned server certificate is mandatory. We refuse to connect without it so that
-        // self-signed server certs are validated against a known-good copy rather than
-        // accepted blindly. There is no fallback to danger_accept_invalid_certs.
-        if !tls_config.known_server_keys_exist() {
-            return Err(format!(
-                "Pinned server certificate not found at {}. \
-                 Copy the server's certificate PEM there before running remote commands \
-                 (see `roco server --setup-tls-help` for guidance).",
-                tls_config.known_server_keys_path.display()
-            )
-            .into());
-        }
-
-        let pem = tls_config.read_known_server_keys().map_err(|e| {
-            format!(
-                "Failed to read pinned server certificate at {}: {}",
-                tls_config.known_server_keys_path.display(),
-                e
-            )
-        })?;
-
-        let cert = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| {
-            format!(
-                "Pinned server certificate at {} is not valid PEM: {}. \
-                 Re-copy the server's certificate PEM file.",
-                tls_config.known_server_keys_path.display(),
-                e
-            )
-        })?;
-
-        let builder = ClientBuilder::new()
-            .tls_built_in_root_certs(false)
-            // Bound handshake/response time so TLS failures are surfaced promptly.
-            .connect_timeout(Duration::from_secs(3))
-            .timeout(Duration::from_secs(10))
-            .add_root_certificate(cert);
-
-        Ok(builder.build()?)
-    } else {
-        Err(format!(
+    if !client_tls::client_tls_materials_exist(&tls_config.cert_path, &tls_config.key_path) {
+        return Err(format!(
             "TLS client materials not found at {} / {}. \n\
              Run `roco server --gen-cert` to generate client credentials before connecting to a rocolatey server.",
             tls_config.cert_path.display(),
             tls_config.key_path.display()
-        ).into())
+        )
+        .into());
     }
+
+    // Pinned server certificate is mandatory. We refuse to connect without it so that
+    // self-signed server certs are validated against a known-good copy rather than
+    // accepted blindly. There is no fallback to danger_accept_invalid_certs.
+    if !tls_config.known_server_keys_exist() {
+        return Err(format!(
+            "Pinned server certificate not found at {}. \
+             Copy the server's certificate PEM there before running remote commands \
+             (see `roco server --setup-tls-help` for guidance).",
+            tls_config.known_server_keys_path.display()
+        )
+        .into());
+    }
+
+    let pem = tls_config.read_known_server_keys().map_err(|e| {
+        format!(
+            "Failed to read pinned server certificate at {}: {}",
+            tls_config.known_server_keys_path.display(),
+            e
+        )
+    })?;
+
+    let cert = reqwest::Certificate::from_pem(pem.as_bytes()).map_err(|e| {
+        format!(
+            "Pinned server certificate at {} is not valid PEM: {}. \
+             Re-copy the server's certificate PEM file.",
+            tls_config.known_server_keys_path.display(),
+            e
+        )
+    })?;
+
+    // Present the client certificate during the TLS handshake so the server can
+    // verify key possession and check the SPKI fingerprint against authorized_keys.
+    let mut identity_pem = std::fs::read(&tls_config.cert_path)?;
+    identity_pem.extend_from_slice(&std::fs::read(&tls_config.key_path)?);
+    let identity = reqwest::Identity::from_pem(&identity_pem)
+        .map_err(|e| format!("Invalid client TLS identity: {}", e))?;
+
+    let builder = ClientBuilder::new()
+        .tls_built_in_root_certs(false)
+        // Bound handshake/response time so TLS failures are surfaced promptly.
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(10))
+        .add_root_certificate(cert)
+        .identity(identity);
+
+    Ok(builder.build()?)
 }
 
 fn resolve_server_url(server_ip: &str, server_port: u16, request_path: &str) -> String {
@@ -115,12 +117,10 @@ fn build_client_or_report(tls_config: &ClientTlsConfig) -> Option<reqwest::Clien
     }
 }
 
-/// Send a JSON request with the emergency fingerprint header, attempting
-/// certificate renewal on TLS mismatches. Returns `None` after reporting a
-/// transport-level failure.
+/// Send a JSON request over mTLS, attempting certificate renewal on TLS mismatches.
+/// Returns `None` after reporting a transport-level failure.
 async fn send_json_request(
     client: &reqwest::Client,
-    tls_config: &ClientTlsConfig,
     method: reqwest::Method,
     url: &str,
     action: &str,
@@ -129,10 +129,6 @@ async fn send_json_request(
     let request = client
         .request(method, url)
         .header(CONTENT_TYPE, "application/json")
-        .header(
-            crate::server::authorization::EMERGENCY_TRUST_OVERRIDE_HEADER,
-            client_fingerprint_header_value(tls_config).unwrap_or_default(),
-        )
         .body(request_body.to_string());
 
     match request.send().await {
@@ -185,10 +181,10 @@ async fn send_simple_request(
     url: &str,
     method: reqwest::Method,
     request_body: &str,
-    tls_config: &ClientTlsConfig,
 ) -> Option<String> {
-    let client = build_client_or_report(tls_config)?;
-    let resp = send_json_request(&client, tls_config, method, url, "Request", request_body).await?;
+    let tls_config = ClientTlsConfig::default();
+    let client = build_client_or_report(&tls_config)?;
+    let resp = send_json_request(&client, method, url, "Request", request_body).await?;
 
     match resp.text().await {
         Ok(txt) => Some(txt),
@@ -200,47 +196,21 @@ async fn send_simple_request(
 }
 
 pub async fn run_on_server_simple_get(request_path: &str, request_body: &str) -> Option<String> {
-    let url = default_server_url(request_path);
     send_simple_request(
-        &url,
+        &default_server_url(request_path),
         reqwest::Method::GET,
         request_body,
-        &ClientTlsConfig::default(),
     )
     .await
-}
-
-pub async fn run_on_server_simple_get_with_config(
-    server_ip: &str,
-    server_port: u16,
-    request_path: &str,
-    request_body: &str,
-    tls_config: &ClientTlsConfig,
-) -> Option<String> {
-    let url = resolve_server_url(server_ip, server_port, request_path);
-    send_simple_request(&url, reqwest::Method::GET, request_body, tls_config).await
 }
 
 pub async fn run_on_server_simple_post(request_path: &str, request_body: &str) -> Option<String> {
-    let url = default_server_url(request_path);
     send_simple_request(
-        &url,
+        &default_server_url(request_path),
         reqwest::Method::POST,
         request_body,
-        &ClientTlsConfig::default(),
     )
     .await
-}
-
-pub async fn run_on_server_simple_post_with_config(
-    server_ip: &str,
-    server_port: u16,
-    request_path: &str,
-    request_body: &str,
-    tls_config: &ClientTlsConfig,
-) -> Option<String> {
-    let url = resolve_server_url(server_ip, server_port, request_path);
-    send_simple_request(&url, reqwest::Method::POST, request_body, tls_config).await
 }
 
 /// Run a Chocolatey command on a remote rocolatey server and poll for completion.
@@ -255,15 +225,15 @@ pub async fn run_on_server_simple_post_with_config(
 /// - New log lines received from the server are printed immediately
 ///   with `anstream::println!`, so they are streamed to the caller's stdout as
 ///   they arrive (they are not captured or returned by this function).
-/// - Returns `true` when the server reports `JobStatus::Completed` and
-///   `false` for `JobStatus::Failed` or persistent errors.
+/// - Returns the remote command's exit code when `JobStatus::Completed`, `-1`
+///   for `JobStatus::Failed` or persistent errors.
 ///
 /// Error handling and retries:
 /// - If the initial POST or JSON parsing fails the function logs an
-///   error to stderr and returns `false`.
+///   error to stderr and returns `-1`.
 /// - While polling, transient failures to fetch or parse status are
 ///   retried; persistent failures increment an internal `err_count`.
-///   Once `err_count` reaches 5 the function returns `false`.
+///   Once `err_count` reaches 5 the function returns `-1`.
 ///
 /// Notes:
 /// - Logs are printed incrementally using `anstream::println!`, so they appear
@@ -292,7 +262,6 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
     let body_json = serde_json::to_string(&body).expect("serialize body");
     let Some(resp) = send_json_request(
         &client,
-        &tls_config,
         reqwest::Method::POST,
         &format!("{}/choco", base),
         "Request",
@@ -323,7 +292,6 @@ pub async fn run_on_server_poll(choco_args: &[&str], package_names: &[&str]) -> 
         tokio::time::sleep(std::time::Duration::from_millis(poll_millis)).await;
         let Some(resp) = send_json_request(
             &client,
-            &tls_config,
             reqwest::Method::GET,
             &format!("{}/choco/status/{}", base, id),
             "Status query",

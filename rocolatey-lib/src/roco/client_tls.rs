@@ -1,29 +1,9 @@
 use crate::server::ClientTlsConfig;
 use std::path::Path;
 
-/// Placeholder for client TLS configuration.
-/// Phase 2 implementation: just switch to HTTPS.
-/// Phase 3+ will add mutual TLS with certificate pinning.
-pub fn load_client_tls_config(
-    _cert_path: &Path,
-    _key_path: &Path,
-    _known_server_keys_path: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Phase 2: TLS is supported by reqwest by default with system roots
-    // No additional configuration needed for basic HTTPS
-    // Phase 3+ will add mutual TLS certificate loading
-    Ok(())
-}
-
 /// Check if TLS client materials exist (cert and key files).
 pub fn client_tls_materials_exist(cert_path: &Path, key_path: &Path) -> bool {
     cert_path.exists() && key_path.exists()
-}
-
-/// Ensure client TLS materials exist, bootstrapping if necessary
-pub fn ensure_client_tls_materials() -> Result<(), Box<dyn std::error::Error>> {
-    let config = ClientTlsConfig::default();
-    crate::bootstrap::bootstrap_client_tls(&config)
 }
 
 /// Get diagnostics about client TLS setup status

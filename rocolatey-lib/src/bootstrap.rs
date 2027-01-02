@@ -1,9 +1,6 @@
 /// Bootstrap and key generation utilities for TLS certificate setup
 use super::*;
-use base64::Engine;
 use serde::{Deserialize, Serialize};
-use sha2::Digest;
-use sha2::Sha256;
 /// Certificate validity period in days
 const CERT_VALIDITY_DAYS: u32 = 360;
 /// PEM-encoded certificate and private key material from a previous rotation.
@@ -276,21 +273,15 @@ fn prune_backups_for_target(
     }
     Ok(())
 }
-/// Compute SHA256 fingerprint of a certificate in base64url format (short form)
+/// Short form of a certificate's SPKI SHA-256 fingerprint (first 12 characters)
 pub fn fingerprint_short(cert_pem: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
-    let mut hasher = Sha256::new();
-    hasher.update(cert_pem);
-    let digest = hasher.finalize();
-    let base64_digest = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_slice());
-    // Return first 12 chars for short fingerprint
-    Ok(base64_digest.chars().take(12).collect())
+    Ok(server::authorization::short_fingerprint(&fingerprint_full(
+        cert_pem,
+    )?))
 }
-/// Compute full SHA256 fingerprint in base64url format
+/// Full SPKI SHA-256 fingerprint of a PEM-encoded certificate in base64url format
 pub fn fingerprint_full(cert_pem: &[u8]) -> Result<String, Box<dyn std::error::Error>> {
-    let mut hasher = Sha256::new();
-    hasher.update(cert_pem);
-    let digest = hasher.finalize();
-    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_slice()))
+    server::authorization::fingerprint_from_cert(cert_pem)
 }
 fn bootstrap_tls_material(
     cert_path: &Path,
@@ -380,10 +371,6 @@ pub fn regenerate_server_tls_with_backup(
     }
     Ok((cert_backup, key_backup))
 }
-/// Get server TLS diagnostics for setup and troubleshooting
-pub fn get_server_diagnostics() -> server::ServerTlsDiagnostics {
-    get_server_diagnostics_with_config(&server::ServerTlsConfig::default())
-}
 /// Get server TLS diagnostics for a specific trust configuration
 pub fn get_server_diagnostics_with_config(
     config: &server::ServerTlsConfig,
@@ -413,6 +400,8 @@ pub fn get_server_diagnostics_with_config(
     }
 }
 /// Validate authorized_keys file and return number of active entries.
+/// Fails on malformed lines so startup cannot silently treat a corrupt file as
+/// empty enrollment mode.
 ///
 /// Accepted format:
 /// - one fingerprint token per line
@@ -421,7 +410,8 @@ pub fn get_server_diagnostics_with_config(
 pub fn validate_authorized_keys_file(
     config: &server::ServerTlsConfig,
 ) -> Result<usize, Box<dyn std::error::Error>> {
-    let parsed =
-        server::authorization::load_authorized_keys_with_warnings(&config.authorized_keys_path)?;
-    Ok(parsed.fingerprints.len())
+    let content = std::fs::read_to_string(&config.authorized_keys_path)?;
+    let keys = server::authorization::parse_authorized_keys_strict(&content)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::InvalidData, msg))?;
+    Ok(keys.len())
 }

@@ -14,7 +14,7 @@ abc123def456ghi789jkl012mno345pqr
 
 xyz789uvw456rst123opq012mno345pqr
 "#;
-    let keys = parse_authorized_keys(content);
+    let keys = parse_authorized_keys_with_warnings(content).fingerprints;
     assert_eq!(keys.len(), 2);
     assert!(keys.contains(&"abc123def456ghi789jkl012mno345pqr".to_string()));
     assert!(keys.contains(&"xyz789uvw456rst123opq012mno345pqr".to_string()));
@@ -362,13 +362,16 @@ mod phase7_tests {
         assert_eq!(response.request_id, request_id);
     }
 
-    // --- check_authorization with temp files ---
+    // --- check_authorization_with_keys ---
 
     #[test]
     fn check_authorization_no_cert_returns_missing() {
         let keys_path = make_temp_keys_file("");
         let request_id = uuid::Uuid::new_v4().to_string();
-        let result = check_authorization(request_id, None, &keys_path).unwrap();
+        let keys = load_authorized_keys_with_warnings(&keys_path)
+            .unwrap()
+            .fingerprints;
+        let result = check_authorization_with_keys(request_id, None, &keys).unwrap();
         assert!(result.is_some());
         let deny = result.unwrap();
         assert_eq!(deny.code, RocoServerDenyCode::ClientCertificateMissing);
@@ -380,7 +383,10 @@ mod phase7_tests {
         let keys_path = make_temp_keys_file("");
         let cert_pem = make_cert_valid_for_days(90);
         let request_id = uuid::Uuid::new_v4().to_string();
-        let result = check_authorization(request_id, Some(&cert_pem), &keys_path).unwrap();
+        let keys = load_authorized_keys_with_warnings(&keys_path)
+            .unwrap()
+            .fingerprints;
+        let result = check_authorization_with_keys(request_id, Some(&cert_pem), &keys).unwrap();
         assert!(result.is_some());
         let deny = result.unwrap();
         assert_eq!(deny.code, RocoServerDenyCode::NotEnrolledClient);
@@ -394,7 +400,10 @@ mod phase7_tests {
         let keys_path = make_temp_keys_file("differentfingerprint0000000000000000000000000\n");
         let cert_pem = make_cert_valid_for_days(90);
         let request_id = uuid::Uuid::new_v4().to_string();
-        let result = check_authorization(request_id, Some(&cert_pem), &keys_path).unwrap();
+        let keys = load_authorized_keys_with_warnings(&keys_path)
+            .unwrap()
+            .fingerprints;
+        let result = check_authorization_with_keys(request_id, Some(&cert_pem), &keys).unwrap();
         assert!(result.is_some());
         let deny = result.unwrap();
         assert_eq!(deny.code, RocoServerDenyCode::NotEnrolledClient);
@@ -409,7 +418,10 @@ mod phase7_tests {
         let keys_path = make_temp_keys_file(&format!("{}\n", fingerprint));
 
         let request_id = uuid::Uuid::new_v4().to_string();
-        let result = check_authorization(request_id, Some(&cert_pem), &keys_path).unwrap();
+        let keys = load_authorized_keys_with_warnings(&keys_path)
+            .unwrap()
+            .fingerprints;
+        let result = check_authorization_with_keys(request_id, Some(&cert_pem), &keys).unwrap();
         assert!(result.is_none(), "enrolled client should be authorized");
         let _ = std::fs::remove_file(keys_path);
     }
@@ -419,7 +431,7 @@ mod phase7_tests {
     #[test]
     fn parse_authorized_keys_ignores_empty_lines_and_comments() {
         let content = "\n# comment\nfp1\n\n# another comment\nfp2\n";
-        let keys = parse_authorized_keys(content);
+        let keys = parse_authorized_keys_with_warnings(content).fingerprints;
         assert_eq!(keys, vec!["fp1", "fp2"]);
     }
 
